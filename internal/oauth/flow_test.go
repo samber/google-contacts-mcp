@@ -95,7 +95,7 @@ func (f *fakeGoogle) token(w http.ResponseWriter, r *http.Request) {
 		f.t.Errorf("ParseForm: %v", err)
 	}
 
-	if r.PostForm.Get("code") != "google-code" || r.PostForm.Get("code_verifier") == "" {
+	if r.PostForm.Get("code") != "google-code" || r.PostForm.Get(paramCodeVerifier) == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		writeJSON(f.t, w, map[string]string{"error": "invalid_grant"})
 
@@ -172,6 +172,9 @@ type env struct {
 	// reg holds the metrics of every server of this env.
 	reg     *prometheus.Registry
 	metrics *obs.Metrics
+	// fetcher replaces the default CIMD fetcher when set before newServer, so
+	// a test can reach a loopback jwks_uri.
+	fetcher *CIMDFetcher
 }
 
 type envOption func(cfg *config.Config)
@@ -241,9 +244,14 @@ func (e *env) newServer(base string, opts ...envOption) (*Server, *http.ServeMux
 	}, e.st, httpClient)
 	keySet := oidc.NewRemoteKeySet(oidc.ClientContext(context.Background(), httpClient), g.srv.URL+"/jwks")
 
+	fetcher := e.fetcher
+	if fetcher == nil {
+		fetcher = NewCIMDFetcher(CIMDOptions{})
+	}
+
 	srv, err := New(cfg, Deps{
 		Store:           e.st,
-		Clients:         NewClientResolver(e.st, NewCIMDFetcher(CIMDOptions{})),
+		Clients:         NewClientResolver(e.st, fetcher),
 		Upstream:        up,
 		Keyring:         e.kr,
 		IDTokenVerifier: oidc.NewVerifier(g.srv.URL, keySet, &oidc.Config{ClientID: testGoogleClientID}),
@@ -447,8 +455,8 @@ func (e *env) exchange(p pkce) tokenResponse {
 	e.t.Helper()
 
 	code, tr := e.token(url.Values{
-		paramGrantType: {grantAuthorizationCode}, paramCode: {e.authCode(p)}, "redirect_uri": {testRedirect},
-		paramClientID: {testClientID}, "code_verifier": {p.verifier},
+		paramGrantType: {grantAuthorizationCode}, paramCode: {e.authCode(p)}, paramRedirectURI: {testRedirect},
+		paramClientID: {testClientID}, paramCodeVerifier: {p.verifier},
 	})
 	if code != http.StatusOK || tr.AccessToken == "" || tr.RefreshToken == "" {
 		e.t.Fatalf("token exchange: status %d, %+v", code, tr)
@@ -459,7 +467,7 @@ func (e *env) exchange(p pkce) tokenResponse {
 
 func (e *env) refresh(refreshToken string) (int, tokenResponse) {
 	e.t.Helper()
-	return e.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refreshToken}, paramClientID: {testClientID}})
+	return e.token(url.Values{"grant_type": {grantRefreshToken}, "refresh_token": {refreshToken}, paramClientID: {testClientID}})
 }
 
 func (e *env) verify(srv *Server, token string) (*auth.TokenInfo, error) {
@@ -531,18 +539,19 @@ func TestMetadata_Fields(t *testing.T) {
 		}
 
 		want := map[string]any{
-			"issuer":                                         testBaseURL,
-			"authorization_endpoint":                         testBaseURL + "/oauth/authorize",
-			"token_endpoint":                                 testBaseURL + "/oauth/token",
-			"revocation_endpoint":                            testBaseURL + "/oauth/revoke",
-			"response_types_supported":                       []any{"code"},
-			"grant_types_supported":                          []any{"authorization_code", "refresh_token"},
-			"code_challenge_methods_supported":               []any{"S256"},
-			"token_endpoint_auth_methods_supported":          []any{authMethodNone},
-			"revocation_endpoint_auth_methods_supported":     []any{"none"},
-			"client_id_metadata_document_supported":          true,
-			"authorization_response_iss_parameter_supported": true,
-			"scopes_supported":                               []any{"contacts"},
+			"issuer":                                           testBaseURL,
+			"authorization_endpoint":                           testBaseURL + "/oauth/authorize",
+			"token_endpoint":                                   testBaseURL + "/oauth/token",
+			"revocation_endpoint":                              testBaseURL + "/oauth/revoke",
+			"response_types_supported":                         []any{"code"},
+			"grant_types_supported":                            []any{"authorization_code", "refresh_token"},
+			"code_challenge_methods_supported":                 []any{"S256"},
+			"token_endpoint_auth_methods_supported":            []any{authMethodNone, authMethodPrivateKeyJWT},
+			"token_endpoint_auth_signing_alg_values_supported": []any{"RS256", "PS256", "ES256"},
+			"revocation_endpoint_auth_methods_supported":       []any{authMethodNone, authMethodPrivateKeyJWT},
+			"client_id_metadata_document_supported":            true,
+			"authorization_response_iss_parameter_supported":   true,
+			"scopes_supported":                                 []any{"contacts"},
 		}
 		if dcr {
 			want["registration_endpoint"] = testBaseURL + "/oauth/register"
@@ -757,8 +766,8 @@ func TestFlow_WrongPKCEVerifier(t *testing.T) {
 	e := newEnv(t)
 
 	code, tr := e.token(url.Values{
-		"grant_type": {"authorization_code"}, "code": {e.authCode(newPKCE())}, "redirect_uri": {testRedirect},
-		"client_id": {testClientID}, "code_verifier": {newPKCE().verifier},
+		"grant_type": {"authorization_code"}, "code": {e.authCode(newPKCE())}, paramRedirectURI: {testRedirect},
+		"client_id": {testClientID}, paramCodeVerifier: {newPKCE().verifier},
 	})
 	if code == http.StatusOK {
 		t.Fatalf("wrong verifier accepted: %+v", tr)
@@ -794,8 +803,8 @@ func TestFlow_NoResourceGrantsAudience(t *testing.T) {
 	}
 
 	status, tr := e.token(url.Values{
-		"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, "redirect_uri": {testRedirect},
-		"client_id": {testClientID}, "code_verifier": {p.verifier},
+		"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, paramRedirectURI: {testRedirect},
+		"client_id": {testClientID}, paramCodeVerifier: {p.verifier},
 	})
 	if status != http.StatusOK {
 		t.Fatalf("token: %d %+v", status, tr)

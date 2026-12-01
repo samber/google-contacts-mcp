@@ -12,7 +12,7 @@ Both submissions happen in the vendors' portals. This repository holds what the 
 | Requirement                                        | Where                                                                     |
 | -------------------------------------------------- | ------------------------------------------------------------------------- |
 | Remote HTTPS Streamable HTTP endpoint              | `POST /mcp`                                                               |
-| OAuth 2.1 with PKCE, DCR and CIMD                  | `internal/oauth`                                                          |
+| OAuth 2.1, PKCE, DCR, CIMD, private_key_jwt        | `internal/oauth`                                                          |
 | `title` on every tool                              | `internal/tools/handlers.go`                                              |
 | `readOnlyHint`, `destructiveHint`, `openWorldHint` | `internal/tools/handlers.go`, pinned by `TestToolAnnotations`             |
 | Privacy policy, terms, support contact             | `site/src/pages/privacy.astro`, `terms.astro`, `OPERATOR_EMAIL`           |
@@ -37,7 +37,7 @@ Portal steps and the answers this project gives:
 | Listing    | Text below. Documentation URL: `https://google-contacts-mcp.samber.dev`. Privacy: `/privacy`.     |
 | Use cases  | Reads and writes. Users need a Google account with Google Contacts.                               |
 | Company    | Samuel Berthe, `https://github.com/samber`, contact `hello@samuel-berthe.fr`.                     |
-| Auth       | Required. OAuth 2.0, server speaks CIMD and DCR, so no client id is entered in the portal.        |
+| Auth       | Required. OAuth 2.0 with CIMD (also private_key_jwt) and DCR: no client id in the portal.         |
 | Data       | First-party: the server calls Google's People API for the signed-in user. No health data. No ads. |
 | Test       | Run every tool in MCP Inspector and as a custom connector in Claude, then tick the box.           |
 
