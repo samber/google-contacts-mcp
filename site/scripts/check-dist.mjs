@@ -40,6 +40,8 @@ const ALLOWED_HOSTS = new Set([
   'github.com',
   // The operator's LinkedIn profile, linked from the footer (outbound link only).
   'www.linkedin.com',
+  // The operator's Ko-fi page, linked from the header and the footer (outbound link only).
+  'ko-fi.com',
   'developers.google.com',
   'myaccount.google.com',
   'modelcontextprotocol.io',

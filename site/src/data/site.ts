@@ -23,6 +23,9 @@ export const OPERATOR_LINKEDIN = 'https://www.linkedin.com/in/samuelberthe';
 /** The operator's GitHub profile, the owner of the repository above. */
 export const OPERATOR_GITHUB = 'https://github.com/samber';
 
+/** Ko-fi page where visitors can chip in for hosting costs; linked from the header and the footer. */
+export const DONATE_URL = 'https://ko-fi.com/samuelberthe';
+
 /** Documentation in the repository, linked from llms.txt and structured data. */
 export const SELF_HOSTING_URL = `${REPO_URL}/blob/main/docs/self-hosting.md`;
 export const SECURITY_URL = `${REPO_URL}/blob/main/docs/security.md`;
@@ -126,4 +129,4 @@ export const FAQ: readonly FaqEntry[] = [
 ];
 
 /** Date (YYYY-MM-DD) of the last change to the privacy policy or the terms. Update it with every edit of either page. */
-export const LEGAL_UPDATED = '2026-11-25';
+export const LEGAL_UPDATED = '2026-12-01';
