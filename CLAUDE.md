@@ -10,7 +10,7 @@
 ## Package map
 
 - `cmd/google-contacts-mcp`: subcommands `serve`, `genkey`, `rekey`, `disconnect`, `version`; wiring.
-- `internal/config`: flags plus `GCMCP_*` env, per-command required values.
+- `internal/config`: flags plus env vars named after the flags, per-command required values.
 - `internal/contacts`: contact model, People API mapping, enrich/merge rules, typed errors.
 - `internal/crypto`: rotatable AES-256-GCM keyring (`keyid:base64`).
 - `internal/google`: Google OAuth exchange, per-user token source, People API client.

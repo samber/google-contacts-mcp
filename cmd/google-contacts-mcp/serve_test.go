@@ -29,8 +29,8 @@ func serveConfig(t *testing.T, extra ...string) config.Config {
 	}
 
 	vars := map[string]string{
-		"GCMCP_ENCRYPTION_KEYS":      keys,
-		"GCMCP_GOOGLE_CLIENT_SECRET": "client-secret",
+		"ENCRYPTION_KEYS":      keys,
+		"GOOGLE_CLIENT_SECRET": "client-secret",
 	}
 
 	args := append([]string{

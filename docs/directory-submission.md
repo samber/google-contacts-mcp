@@ -51,8 +51,8 @@ Claude's OAuth callback is `https://claude.ai/api/mcp/auth_callback`. The server
 
 ## OpenAI plugin
 
-1. Deploy with `GCMCP_OPENAI_APPS_CHALLENGE` unset. In the portal, create the plugin and copy its domain-verification token.
-2. Set `GCMCP_OPENAI_APPS_CHALLENGE=<token>`, redeploy, and check the body is exactly the token:
+1. Deploy with `OPENAI_APPS_CHALLENGE` unset. In the portal, create the plugin and copy its domain-verification token.
+2. Set `OPENAI_APPS_CHALLENGE=<token>`, redeploy, and check the body is exactly the token:
 
    ```sh
    curl -s https://mcp.google-contacts-mcp.samber.dev/.well-known/openai-apps-challenge
