@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-jose/go-jose/v3"
 	"golang.org/x/sync/singleflight"
+	"golang.org/x/time/rate"
 )
 
 const (
@@ -34,6 +35,12 @@ const (
 	jwksCacheTTL = time.Hour
 	// jwksMinRefreshInterval is the shortest gap between two forced refetches of one jwks_uri.
 	jwksMinRefreshInterval = time.Minute
+	// jwksFetchRate and jwksFetchBurst bound outbound jwks_uri fetches across
+	// all clients. Anyone can register a DCR client or publish a CIMD document
+	// naming any https URL, so without a global budget the server could be
+	// pointed at a third-party host in bulk. Real clients fetch once an hour.
+	jwksFetchRate  rate.Limit = 5
+	jwksFetchBurst int        = 20
 	// maxJWKSCacheEntries bounds the cache: each entry stands for a client
 	// document someone published, and those arrive at the CIMD fetch rate.
 	maxJWKSCacheEntries = 256
@@ -44,6 +51,10 @@ const (
 	algPS256 = "PS256"
 	algES256 = "ES256"
 )
+
+// ErrJWKSRateLimited reports that a client's keys needed a fetch while the
+// global fetch budget was spent.
+var ErrJWKSRateLimited = errors.New("oauth: too many jwks fetches, retry later")
 
 // allowedSigningAlgs is the allow-list of token_endpoint_auth_signing_alg values.
 var allowedSigningAlgs = []string{algRS256, algPS256, algES256}
@@ -211,13 +222,18 @@ type jwksFetcher struct {
 	f      *CIMDFetcher
 	now    func() time.Time
 	flight singleflight.Group
+	// limit is the global budget of outbound fetches.
+	limit *bucket
 
 	mu    sync.Mutex
 	cache map[string]jwksEntry
 }
 
 func newJWKSFetcher(f *CIMDFetcher, now func() time.Time) *jwksFetcher {
-	return &jwksFetcher{f: f, now: now, cache: make(map[string]jwksEntry)}
+	return &jwksFetcher{
+		f: f, now: now, limit: newBucket(jwksFetchRate, jwksFetchBurst),
+		cache: make(map[string]jwksEntry),
+	}
 }
 
 // Resolve implements fosite.JWKSFetcherStrategy. fosite calls it again with
@@ -237,6 +253,10 @@ func (j *jwksFetcher) Resolve(ctx context.Context, location string, ignoreCache 
 	// The shared fetch must not die with whichever caller started it; the
 	// fetcher's own timeout still bounds it.
 	v, err, _ := j.flight.Do(location, func() (any, error) {
+		if ok, _ := j.limit.take(j.now()); !ok {
+			return nil, ErrJWKSRateLimited
+		}
+
 		set, ferr := j.f.fetchJWKS(context.WithoutCancel(ctx), location)
 		if ferr != nil {
 			return nil, ferr

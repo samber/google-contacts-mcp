@@ -25,6 +25,8 @@ const (
 	rsaWeakBits = 1024
 	// algNone is the unsigned JWS algorithm, which a client must never be allowed to use.
 	algNone = "none"
+	// algHS256 is a symmetric algorithm: it needs a shared secret, which public metadata cannot carry.
+	algHS256 = "HS256"
 )
 
 func newECKey(t *testing.T, curve elliptic.Curve) *ecdsa.PrivateKey {
@@ -169,7 +171,7 @@ func TestFetch_PrivateKeyJWTRejected(t *testing.T) {
 			d["jwks"] = okJWKS()
 		}},
 		{"alg HS256", func(d map[string]any) {
-			d["token_endpoint_auth_signing_alg"] = "HS256"
+			d["token_endpoint_auth_signing_alg"] = algHS256
 			d["jwks"] = okJWKS()
 		}},
 		{"alg RS512 outside allow-list", func(d map[string]any) {

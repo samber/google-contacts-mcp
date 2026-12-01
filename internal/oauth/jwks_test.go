@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v3"
+	"golang.org/x/time/rate"
 )
 
 // jwksHarness serves a mutable key set and counts requests to it.
@@ -294,6 +295,8 @@ func TestJWKSFetcher_CacheIsBounded(t *testing.T) {
 	t.Parallel()
 
 	h := newJWKSHarness(t, CIMDOptions{})
+	// The test resolves more distinct URLs than the global budget allows.
+	h.f.limit = newBucket(rate.Inf, 1)
 
 	for i := range maxJWKSCacheEntries + 20 {
 		h.advance(time.Millisecond) // distinct fetch times, so "oldest" is well defined
