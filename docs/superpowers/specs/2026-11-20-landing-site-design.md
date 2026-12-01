@@ -160,11 +160,11 @@ You chose: remove `/privacy` from the server, and redirect `/` to the landing pa
 What it touches, to be confirmed by reading the code at planning time:
 
 - `internal/web`: delete the privacy template and route; `GET /` redirects to a configured site URL.
-- `internal/config`: a new `--site-url` flag (`GCMCP_SITE_URL`), kept in sync with the README table. My proposal: optional, and when empty the server keeps its minimal built-in home page, so self-hosters without a website still get a working `/`. Redirect status: 302, so a wrong setting is never cached for good.
+- `internal/config`: a new `--site-url` flag (`SITE_URL`), kept in sync with the README table. My proposal: optional, and when empty the server keeps its minimal built-in home page, so self-hosters without a website still get a working `/`. Redirect status: 302, so a wrong setting is never cached for good.
 - `--operator-name` and `--operator-email` are required today and shown on `/` and `/privacy`. `internal/oauth/provider.go` also uses the e-mail. They must stay required only where still used. Decide when planning.
 - Tests, README, CLAUDE.md and the spec change with it.
-- Moving the server to `mcp.google-contacts-mcp.samber.dev` changes the OAuth issuer and `GCMCP_BASE_URL`. This is configuration, not code, but it needs a checklist: the Google OAuth client's redirect URI, the consent screen's home and privacy links, the DNS and TLS for the new host, and every user re-adding the connector, since their tokens were issued by the old issuer.
-- Hosted-instance configuration to set at deploy time: `GCMCP_RATE_LIMIT_READS=50` and `GCMCP_RATE_LIMIT_WRITES=20` (the terms state these limits; the server defaults are 120 and 30), and `GCMCP_LOG_LEVEL=info` (the privacy policy describes what is logged at that level).
+- Moving the server to `mcp.google-contacts-mcp.samber.dev` changes the OAuth issuer and `BASE_URL`. This is configuration, not code, but it needs a checklist: the Google OAuth client's redirect URI, the consent screen's home and privacy links, the DNS and TLS for the new host, and every user re-adding the connector, since their tokens were issued by the old issuer.
+- Hosted-instance configuration to set at deploy time: `RATE_LIMIT_READS=50` and `RATE_LIMIT_WRITES=20` (the terms state these limits; the server defaults are 120 and 30), and `LOG_LEVEL=info` (the privacy policy describes what is logged at that level).
 
 ## Owner decisions and open items
 

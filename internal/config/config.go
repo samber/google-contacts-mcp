@@ -1,5 +1,6 @@
 // Package config parses google-contacts-mcp settings from command-line flags
-// and GCMCP_* environment variables. A flag always wins over its env var.
+// and environment variables named after the flags (--db-path reads DB_PATH).
+// A flag always wins over its env var.
 package config
 
 import (
@@ -17,12 +18,10 @@ import (
 )
 
 const (
-	// envPrefix namespaces every env var so the server never picks up unrelated settings.
-	envPrefix = "GCMCP_"
 	// envGoogleClientSecret is env-only so the secret never shows in process listings.
-	envGoogleClientSecret = envPrefix + "GOOGLE_CLIENT_SECRET"
+	envGoogleClientSecret = "GOOGLE_CLIENT_SECRET"
 	// envEncryptionKeys is env-only so key material never shows in process listings.
-	envEncryptionKeys = envPrefix + "ENCRYPTION_KEYS"
+	envEncryptionKeys = "ENCRYPTION_KEYS"
 	// envPort is the de-facto PaaS convention (Heroku, Cloud Run, Fly) for the port to bind.
 	envPort = "PORT"
 
@@ -112,9 +111,9 @@ type Config struct {
 	Args []string
 }
 
-// EnvName returns the env var read for a flag: GCMCP_ plus the flag name in upper snake case.
+// EnvName returns the env var read for a flag: the flag name in upper snake case.
 func EnvName(flagName string) string {
-	return envPrefix + strings.ToUpper(strings.ReplaceAll(flagName, "-", "_"))
+	return strings.ToUpper(strings.ReplaceAll(flagName, "-", "_"))
 }
 
 // raw holds flag values before validation.
@@ -205,7 +204,7 @@ func Usage(w io.Writer) {
 	fs.SetOutput(w)
 	fs.PrintDefaults()
 
-	_, _ = fmt.Fprintf(w, "\nEvery flag also reads %s<FLAG_UPPER_SNAKE>; the flag wins.\n", envPrefix)
+	_, _ = fmt.Fprint(w, "\nEvery flag also reads an env var named after it in upper snake case (--db-path: DB_PATH); the flag wins.\n")
 	_, _ = fmt.Fprintf(w, "Env only (required): %s, %s\n", envGoogleClientSecret, envEncryptionKeys)
 }
 

@@ -151,7 +151,7 @@ func TestLoad_SiteURL(t *testing.T) {
 func TestLoad_SiteURLFromEnv(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := Load(CmdServe, withArgs(), envFunc(map[string]string{"GCMCP_SITE_URL": "https://site.example.com"}))
+	cfg, err := Load(CmdServe, withArgs(), envFunc(map[string]string{"SITE_URL": "https://site.example.com"}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -202,7 +202,7 @@ func TestLoad_OpenAIAppsChallenge(t *testing.T) {
 func TestLoad_OpenAIAppsChallengeFromEnv(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := Load(CmdServe, withArgs(), envFunc(map[string]string{"GCMCP_OPENAI_APPS_CHALLENGE": "from-env"}))
+	cfg, err := Load(CmdServe, withArgs(), envFunc(map[string]string{"OPENAI_APPS_CHALLENGE": "from-env"}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -245,20 +245,20 @@ func TestLoad_PortEnv(t *testing.T) {
 		t.Errorf("Listen = %q, want flag value", cfg.Listen)
 	}
 
-	cfg, err = Load(CmdServe, withArgs(), envFunc(map[string]string{"PORT": "9000", "GCMCP_LISTEN": "127.0.0.1:6000"}))
+	cfg, err = Load(CmdServe, withArgs(), envFunc(map[string]string{"PORT": "9000", "LISTEN": "127.0.0.1:6000"}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 
 	if cfg.Listen != "127.0.0.1:6000" {
-		t.Errorf("Listen = %q, want GCMCP_LISTEN value", cfg.Listen)
+		t.Errorf("Listen = %q, want LISTEN value", cfg.Listen)
 	}
 }
 
 func TestLoad_EnvAndFlagPrecedence(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := Load(CmdServe, withArgs("--db-path=/b"), envFunc(map[string]string{"GCMCP_DB_PATH": "/a"}))
+	cfg, err := Load(CmdServe, withArgs("--db-path=/b"), envFunc(map[string]string{"DB_PATH": "/a"}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -268,12 +268,12 @@ func TestLoad_EnvAndFlagPrecedence(t *testing.T) {
 	}
 
 	cfg, err = Load(CmdServe, withArgs(), envFunc(map[string]string{
-		"GCMCP_DB_PATH":           "/a",
-		"GCMCP_ENABLE_DCR":        "false",
-		"GCMCP_RATE_LIMIT_READS":  "10",
-		"GCMCP_LOG_LEVEL":         "debug",
-		"GCMCP_METRICS_PATH":      "/m",
-		"GCMCP_RATE_LIMIT_WRITES": "5",
+		"DB_PATH":           "/a",
+		"ENABLE_DCR":        "false",
+		"RATE_LIMIT_READS":  "10",
+		"LOG_LEVEL":         "debug",
+		"METRICS_PATH":      "/m",
+		"RATE_LIMIT_WRITES": "5",
 	}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -288,14 +288,14 @@ func TestLoad_EnvAndFlagPrecedence(t *testing.T) {
 func TestLoad_InvalidEnv(t *testing.T) {
 	t.Parallel()
 
-	if _, err := Load(CmdServe, withArgs(), envFunc(map[string]string{"GCMCP_RATE_LIMIT_READS": "abc"})); err == nil ||
-		!strings.Contains(err.Error(), "GCMCP_RATE_LIMIT_READS") {
-		t.Errorf("bad int env: err = %v, want error naming GCMCP_RATE_LIMIT_READS", err)
+	if _, err := Load(CmdServe, withArgs(), envFunc(map[string]string{"RATE_LIMIT_READS": "abc"})); err == nil ||
+		!strings.Contains(err.Error(), "RATE_LIMIT_READS") {
+		t.Errorf("bad int env: err = %v, want error naming RATE_LIMIT_READS", err)
 	}
 
-	if _, err := Load(CmdServe, withArgs(), envFunc(map[string]string{"GCMCP_ENABLE_DCR": "maybe"})); err == nil ||
-		!strings.Contains(err.Error(), "GCMCP_ENABLE_DCR") {
-		t.Errorf("bad bool env: err = %v, want error naming GCMCP_ENABLE_DCR", err)
+	if _, err := Load(CmdServe, withArgs(), envFunc(map[string]string{"ENABLE_DCR": "maybe"})); err == nil ||
+		!strings.Contains(err.Error(), "ENABLE_DCR") {
+		t.Errorf("bad bool env: err = %v, want error naming ENABLE_DCR", err)
 	}
 }
 
@@ -335,7 +335,7 @@ func TestLoad_Required(t *testing.T) {
 		})
 	}
 
-	for _, key := range []string{"GCMCP_GOOGLE_CLIENT_SECRET", envEncryptionKeys} {
+	for _, key := range []string{"GOOGLE_CLIENT_SECRET", envEncryptionKeys} {
 		t.Run(key, func(t *testing.T) {
 			t.Parallel()
 
@@ -416,7 +416,7 @@ func TestLoad_Metrics(t *testing.T) {
 		t.Errorf("cfg = %+v", cfg)
 	}
 
-	cfg, err = Load(CmdServe, withArgs("--metrics", "--metrics-user=u"), envFunc(map[string]string{"GCMCP_METRICS_PASSWORD": pw16}))
+	cfg, err = Load(CmdServe, withArgs("--metrics", "--metrics-user=u"), envFunc(map[string]string{"METRICS_PASSWORD": pw16}))
 	if err != nil {
 		t.Fatalf("env password: %v", err)
 	}
@@ -557,8 +557,8 @@ func TestLoad_DisconnectRequiresOneArg(t *testing.T) {
 
 	env := func(key string) string {
 		return map[string]string{
-			envEncryptionKeys:            testEncryptionKeys,
-			"GCMCP_GOOGLE_CLIENT_SECRET": "secret",
+			envEncryptionKeys:      testEncryptionKeys,
+			"GOOGLE_CLIENT_SECRET": "secret",
 		}[key]
 	}
 	flags := []string{"--db-path=/tmp/x.db", "--google-client-id=cid"}
