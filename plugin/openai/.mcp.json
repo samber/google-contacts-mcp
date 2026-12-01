@@ -1,7 +1,19 @@
 {
   "mcpServers": {
     "google-contacts": {
-      "url": "https://mcp.google-contacts-mcp.samber.dev/mcp"
+      "type": "streamable-http",
+      "url": "https://mcp.google-contacts-mcp.samber.dev/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "client": {
+              "mode": "cimd"
+            },
+            "baseScopes": ["contacts"]
+          }
+        }
+      }
     }
   }
 }
