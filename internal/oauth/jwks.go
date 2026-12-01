@@ -26,7 +26,8 @@ const (
 	maxJWKSKeys = 10
 	// minRSAKeyBits is the smallest RSA modulus accepted for assertions (NIST SP 800-57).
 	minRSAKeyBits = 2048
-	// jwkUseSig is the only key use a client key may declare.
+	// jwkUseSig is the JWK use of a signature key: fosite verifies assertions
+	// only with keys that declare it.
 	jwkUseSig = "sig"
 	// mediaTypeJWKSet is the registered JWKS media type (RFC 7517 §8.5), also accepted next to plain JSON.
 	mediaTypeJWKSet = "application/jwk-set+json"
@@ -87,8 +88,9 @@ func validateJWKSURI(raw string) error {
 }
 
 // validateJWKSShape checks what holds for every key set whatever its
-// algorithm: non-empty, bounded, and made of valid public signing keys. It
-// also guards key sets fetched from a jwks_uri, whose algorithm it does not know.
+// algorithm: non-empty, bounded, and made of valid public keys, of which it
+// keeps only the signature keys (keepSignatureKeys). It also guards key sets
+// fetched from a jwks_uri, whose algorithm it does not know.
 func validateJWKSShape(set *jose.JSONWebKeySet) error {
 	if set == nil || len(set.Keys) == 0 {
 		return errors.New("oauth: client metadata: jwks holds no keys")
@@ -109,11 +111,32 @@ func validateJWKSShape(set *jose.JSONWebKeySet) error {
 		if !k.IsPublic() {
 			return errors.New("oauth: client metadata: jwks must hold public keys only")
 		}
-
-		if k.Use != "" && k.Use != jwkUseSig {
-			return fmt.Errorf("oauth: client metadata: jwks key use %q is not %q", k.Use, jwkUseSig)
-		}
 	}
+
+	return keepSignatureKeys(set)
+}
+
+// keepSignatureKeys drops the keys of set meant for another use than
+// signatures and rewrites an omitted use to "sig": RFC 7517 makes use
+// optional, but fosite ignores every key whose use is not "sig". A set with
+// no signature key left is refused.
+func keepSignatureKeys(set *jose.JSONWebKeySet) error {
+	kept := make([]jose.JSONWebKey, 0, len(set.Keys))
+
+	for _, k := range set.Keys {
+		if k.Use != "" && k.Use != jwkUseSig {
+			continue
+		}
+
+		k.Use = jwkUseSig
+		kept = append(kept, k)
+	}
+
+	if len(kept) == 0 {
+		return errors.New("oauth: client metadata: jwks holds no signature key")
+	}
+
+	set.Keys = kept
 
 	return nil
 }

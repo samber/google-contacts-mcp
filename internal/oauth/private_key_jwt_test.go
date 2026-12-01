@@ -498,3 +498,59 @@ func TestPKJ_JWKSURIOnPrivateAddressRefused(t *testing.T) {
 		t.Errorf("the guarded fetcher reached the loopback jwks server %d times", got)
 	}
 }
+
+// TestPrivateKeyJWT_KeyWithoutUse signs in a client whose key omits "use",
+// which RFC 7517 allows, published inline and behind a jwks_uri.
+func TestPrivateKeyJWT_KeyWithoutUse(t *testing.T) {
+	t.Parallel()
+
+	const keysPath = "/jwks.json"
+
+	for _, inline := range []bool{true, false} {
+		name := "jwks_uri"
+		if inline {
+			name = "inline jwks"
+		}
+
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			key := newECKey(t, elliptic.P256())
+			noUse := josev3.JSONWebKey{Key: &key.PublicKey, KeyID: "k1", Algorithm: algES256}
+
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == keysPath {
+					writeJSON(t, w, jwksJSON(t, noUse))
+					return
+				}
+
+				doc := docFor(r)
+				doc["redirect_uris"] = []string{testRedirect}
+				doc["token_endpoint_auth_method"] = store.AuthMethodPrivateKeyJWT
+				doc["token_endpoint_auth_signing_alg"] = algES256
+
+				if inline {
+					doc["jwks"] = jwksJSON(t, noUse)
+				} else {
+					doc["jwks_uri"] = "https://" + r.Host + keysPath
+				}
+
+				writeJSON(t, w, doc)
+			}))
+			defer srv.Close()
+
+			e := newEnv(t)
+			e.fetcher = newTestFetcher(t, srv, CIMDOptions{AllowPrivate: true})
+			e.srv, e.mux = e.newServer(testBaseURL)
+
+			clientID := srv.URL + testDocPath
+			p := newPKCE()
+			assertion := signAssertion(t, josev4.ES256, key, "k1", goodClaims(t, clientID))
+
+			status, tr := e.token(exchangeForm(clientID, e.codeFor(clientID, p), p, assertion))
+			if status != http.StatusOK || tr.AccessToken == "" {
+				t.Errorf("exchange: status %d, %+v", status, tr)
+			}
+		})
+	}
+}
