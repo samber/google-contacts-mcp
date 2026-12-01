@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -61,6 +63,21 @@ const (
 	statusError       = "error"
 	statusRateLimited = "rate_limited"
 	statusCanceled    = "canceled"
+)
+
+// keyErrorClass is the log key of a failed call's error class: one of the
+// errorClass* labels, never the raw error text, which may quote data.
+const keyErrorClass = "error_class"
+
+// errorClassPanic is the error class of a call whose tool panicked.
+const errorClassPanic = "panic"
+
+// Log keys of a failed call besides keyErrorClass: the Go type of the
+// underlying panic value (bounded by the code, never data), and a panic's
+// stack trace (code locations only).
+const (
+	keyErrorType = "error_type"
+	keyStack     = "stack"
 )
 
 // Rate-limit kinds of the rate_limited metric: the local read and write
@@ -179,8 +196,29 @@ func handle[In, Out any](deps Deps, write bool, fn toolFunc[In, Out]) mcp.ToolHa
 }
 
 // runTool is the body of handle. Its errors are mapped by mapError but may
-// still carry an internal cause, which handle logs and strips.
-func runTool[In, Out any](ctx context.Context, deps Deps, userID string, write bool, fn toolFunc[In, Out], in In) (*mcp.CallToolResult, Out, error) {
+// still carry an internal cause and a stack, which handle logs and strips.
+//
+// A panicking tool becomes msgInternal. go-sdk runs handlers on its own
+// goroutine and never recovers, so without this one nil dereference in any
+// tool would crash the instance for every user. The recover is deferred
+// first, so it runs last: the write lock is already released when it runs.
+func runTool[In, Out any](ctx context.Context, deps Deps, userID string, write bool, fn toolFunc[In, Out], in In) (res *mcp.CallToolResult, out Out, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			var zero Out
+
+			// Only the value's type is kept: its text may quote arguments
+			// or results.
+			res, out, err = nil, zero, &toolError{
+				msg:     msgInternal,
+				cause:   errPanic,
+				class:   errorClassPanic,
+				errType: fmt.Sprintf("%T", r),
+				stack:   string(debug.Stack()),
+			}
+		}
+	}()
+
 	var zero Out
 	if userID == "" {
 		// Unreachable behind RequireBearerToken with our verifier.
@@ -212,7 +250,7 @@ func runTool[In, Out any](ctx context.Context, deps Deps, userID string, write b
 		return nil, zero, mapError(err, msgContactNotFound)
 	}
 
-	out, err := fn(ctx, p, in)
+	out, err = fn(ctx, p, in)
 	if err != nil {
 		return nil, zero, mapError(err, msgContactNotFound)
 	}
@@ -234,6 +272,10 @@ func runTool[In, Out any](ctx context.Context, deps Deps, userID string, write b
 // errNoUser is the logged cause of a call that reached a tool without an
 // authenticated user.
 var errNoUser = errors.New("tools: call without authenticated user")
+
+// errPanic is the logged cause of a call whose tool panicked; the panic value
+// itself is never logged, its text may quote arguments or results.
+var errPanic = errors.New("tools: tool panicked")
 
 // callRecord is everything logged about one finished tool call.
 type callRecord struct {
@@ -274,8 +316,7 @@ func (d Deps) finishCall(ctx context.Context, rec callRecord) {
 			level = slog.LevelWarn
 		}
 
-		log.Log(ctx, level, "tool call failed",
-			slog.String("tool", rec.tool), slog.String("user_id", rec.userID), slog.Any("error", te.cause))
+		log.LogAttrs(ctx, level, "tool call failed", failureAttrs(rec, te)...)
 	}
 
 	attrs := []slog.Attr{
@@ -297,6 +338,31 @@ func (d Deps) finishCall(ctx context.Context, rec callRecord) {
 
 	log.LogAttrs(ctx, slog.LevelInfo, "tool call", attrs...)
 	d.Metrics.ToolCall(rec.tool, status, rec.duration)
+}
+
+// failureAttrs are the attributes of a failed call's cause line: the tool,
+// the user and the cause, then the error class, the Go type of the panic value
+// and the stack when set.
+func failureAttrs(rec callRecord, te *toolError) []slog.Attr {
+	attrs := []slog.Attr{
+		slog.String("tool", rec.tool),
+		slog.String("user_id", rec.userID),
+		slog.Any("error", te.cause),
+	}
+
+	if te.class != "" {
+		attrs = append(attrs, slog.String(keyErrorClass, te.class))
+	}
+
+	if te.errType != "" {
+		attrs = append(attrs, slog.String(keyErrorType, te.errType))
+	}
+
+	if te.stack != "" {
+		attrs = append(attrs, slog.String(keyStack, te.stack))
+	}
+
+	return attrs
 }
 
 // toolName is the called tool's name, "" when the SDK gives no request.
@@ -327,6 +393,12 @@ type toolError struct {
 	msg string
 	// cause is the internal error behind msgInternal: logged, never shown.
 	cause error
+	// class labels a failure by kind in logs (errorClass*); set for a panic.
+	class string
+	// errType is the Go type of a panic value.
+	errType string
+	// stack is a panic's stack trace.
+	stack string
 	// rateKind is set when a rate limit refused the call.
 	rateKind string
 	// unreachable marks a call that got no answer from Google.

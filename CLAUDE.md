@@ -19,7 +19,7 @@
 - `internal/oauth`: authorization server: metadata, CIMD, DCR, consent, Google callback, token, revoke. `jwks.go` holds key-set validation and the SSRF-guarded `jwks_uri` fetcher for `private_key_jwt` clients.
 - `internal/obs`: Prometheus metrics, per-call tool logging.
 - `internal/store`: SQLite store, embedded migrations, fosite storage (including the single-use `jti` table for client assertions), users and encrypted Google tokens.
-- `internal/tools`: MCP server, its `instructions` for client models, and twelve contact tools. `list_contacts` `group` filter scans `connections.list` pages (no Google group filter exists) behind its own `g1.` page token.
+- `internal/tools`: MCP server, its `instructions` for client models, and twelve contact tools. `list_contacts` `group` filter scans `connections.list` pages (no Google group filter exists) behind its own `g1.` page token. `runTool` recovers a panicking tool call into `internal error`, logged at error with its stack, never the panic value.
 - `internal/web`: HTTP mux (MCP, OAuth), `GET /` redirect to `--site-url`, `GET /.well-known/openai-apps-challenge` (only with `--openai-apps-challenge`), metrics basic auth. Renders no page.
 - `plugin/openai/`: ChatGPT/Codex plugin package (`.agent-plugin/plugin.json`, `.mcp.json`, icon); `make plugin-openai` zips it into `dist/`. Submission steps for it and for the Claude connector: `docs/directory-submission.md`.
 - `site/`: Astro website (landing page, privacy policy, terms of service) for the hosted instance; own gates and rules in `site/CLAUDE.md`.
