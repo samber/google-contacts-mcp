@@ -890,6 +890,63 @@ func TestFlow_FormPostRejected(t *testing.T) {
 	errorPage(t, e.get("/oauth/authorize?"+params.Encode()), http.StatusBadRequest)
 }
 
+// malformedRequestText is part of the page refusing a repeated or oversized
+// authorization parameter.
+const malformedRequestText = "a parameter is repeated or too long"
+
+func TestFlow_StateLength(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+
+	// At the cap the request still reaches the consent page.
+	params := authorizeParams(newPKCE())
+	params.Set(paramState, strings.Repeat("s", maxStateBytes))
+	e.authorize(params)
+
+	// One byte over is refused before anything is stored.
+	params = authorizeParams(newPKCE())
+	params.Set(paramState, strings.Repeat("s", maxStateBytes+1))
+	errorPage(t, e.get("/oauth/authorize?"+params.Encode()), http.StatusBadRequest, malformedRequestText)
+}
+
+func TestFlow_LongParameterRejected(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+
+	for _, k := range authorizeParamNames {
+		if k == paramState {
+			continue
+		}
+
+		params := authorizeParams(newPKCE())
+		params.Set(k, strings.Repeat("a", maxAuthorizeParamBytes+1))
+		errorPage(t, e.get("/oauth/authorize?"+params.Encode()), http.StatusBadRequest, malformedRequestText)
+	}
+}
+
+func TestFlow_RepeatedParameterRejected(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+
+	for _, k := range authorizeParamNames {
+		vals := []string{"first", "second"}
+		if k == paramResource {
+			// resource may repeat up to maxResourceValues times (RFC 8707).
+			vals = make([]string, maxResourceValues+1)
+			for i := range vals {
+				vals[i] = testResource
+			}
+		}
+
+		params := authorizeParams(newPKCE())
+		params[k] = vals
+		errorPage(t, e.get("/oauth/authorize?"+params.Encode()), http.StatusBadRequest, malformedRequestText)
+	}
+}
+
 func TestFlow_UnknownClient(t *testing.T) {
 	t.Parallel()
 

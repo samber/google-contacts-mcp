@@ -57,6 +57,20 @@ const (
 	// form_post would render the redirect URI into an HTML form.
 	responseModeQuery = "query"
 
+	// maxStateBytes caps the client's state value. It is stored in the pending
+	// authorization before any authentication, so an unbounded one would let
+	// anyone write megabytes per request. Real clients send a short random
+	// token (a UUID or 32 random bytes in base64 is under 64 bytes).
+	maxStateBytes = 512
+	// maxAuthorizeParamBytes caps every other authorization parameter for the
+	// same reason; the longest legitimate value is a redirect URI, itself
+	// capped at maxRedirectURIBytes at registration.
+	maxAuthorizeParamBytes = 4 << 10
+	// maxResourceValues is how many resource parameters a request may repeat.
+	// RFC 8707 lets a client send several; this server answers invalid_target
+	// to any that is not its own, so a few values stay legible to the client.
+	maxResourceValues = 4
+
 	// Google callback parameters.
 	paramState = "state"
 	paramCode  = "code"
@@ -166,7 +180,14 @@ func busyPage(retry time.Duration) *page {
 // the consent page.
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	form := pickAuthorizeParams(r.URL.Query())
+
+	query := r.URL.Query()
+	if pg := checkAuthorizeShape(query); pg != nil {
+		s.renderError(w, r, pg)
+		return
+	}
+
+	form := pickAuthorizeParams(query)
 
 	ar, pg, err := s.parseAuthorize(ctx, form)
 	if pg != nil {
@@ -594,6 +615,36 @@ func safeRedirect(raw string) bool {
 	u, err := url.Parse(raw)
 
 	return err == nil && !strings.Contains(raw, "#") && isAllowedRedirect(u)
+}
+
+// checkAuthorizeShape refuses an authorization request whose parameters could
+// make the pending row large: a parameter repeated, or a value over its cap.
+// It runs before anything is stored, on the raw query.
+func checkAuthorizeShape(q url.Values) *page {
+	for _, k := range authorizeParamNames {
+		vals := q[k]
+		if len(vals) == 0 {
+			continue
+		}
+
+		limit, maxValues := maxAuthorizeParamBytes, 1
+		if k == paramState {
+			limit = maxStateBytes
+		}
+
+		if k == paramResource {
+			maxValues = maxResourceValues
+		}
+
+		if len(vals) > maxValues || slices.ContainsFunc(vals, func(v string) bool { return len(v) > limit }) {
+			return &page{
+				status: http.StatusBadRequest, Title: "Invalid request",
+				Message: "The authorization request is malformed: a parameter is repeated or too long.",
+			}
+		}
+	}
+
+	return nil
 }
 
 func pickAuthorizeParams(q url.Values) url.Values {
