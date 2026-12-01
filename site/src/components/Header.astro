@@ -1,7 +1,7 @@
 ---
 import { siGithub } from 'simple-icons';
 import { fetchStarCount, formatStarCount } from '../data/github';
-import { REPO_URL } from '../data/site';
+import { DONATE_URL, REPO_URL } from '../data/site';
 
 // Privacy and terms live in the footer only; the header keeps the brand and GitHub.
 const stars = await fetchStarCount();
@@ -15,6 +15,10 @@ const starLabel = stars === null ? null : formatStarCount(stars);
       <span>Google Contacts MCP</span>
     </a>
     <nav aria-label="Main">
+      <a class="support" href={DONATE_URL}>
+        <span aria-hidden="true">☕</span>
+        Support this free service
+      </a>
       <a
         class="github"
         href={REPO_URL}
@@ -93,6 +97,24 @@ const starLabel = stars === null ? null : formatStarCount(stars);
 
   .github:hover {
     border-color: var(--ink);
+  }
+
+  /* Solid mint pill: the one filled control in the header, so the donation ask is visible but secondary to the brand. */
+  .support {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-height: 2.25rem;
+    padding: 0 0.85rem;
+    border-radius: var(--radius-sm);
+    background: var(--mint);
+    color: var(--on-mint);
+    text-decoration: none;
+    transition: filter 0.15s ease;
+  }
+
+  .support:hover {
+    filter: brightness(0.95);
   }
 
   .stars {
