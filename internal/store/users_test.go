@@ -3,10 +3,12 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -119,6 +121,62 @@ func TestOpen_RejectsQueryInPath(t *testing.T) {
 	_, err := Open(context.Background(), filepath.Join(t.TempDir(), "db?x=1"), mustKeyring(t, testKeyA))
 	if err == nil {
 		t.Fatal("Open accepted a path with '?'")
+	}
+}
+
+// TestOpen_RejectsUnknownMigration: a database that records a migration this
+// binary lacks (a newer build wrote it) fails without telling the operator to
+// delete it, and keeps what it recorded.
+func TestOpen_RejectsUnknownMigration(t *testing.T) {
+	t.Parallel()
+
+	const newerMigration = "999_from_a_newer_build.sql"
+
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+
+	s, err := Open(ctx, path, mustKeyring(t, testKeyA))
+	if err != nil {
+		t.Fatalf("first Open: %v", err)
+	}
+
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO schema_migrations (version, applied_at) VALUES (?, 1)`, newerMigration); err != nil {
+		t.Fatalf("record migration: %v", err)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	_, err = Open(ctx, path, mustKeyring(t, testKeyA))
+	if !errors.Is(err, ErrUnknownMigration) {
+		t.Fatalf("err = %v, want ErrUnknownMigration", err)
+	}
+
+	if msg := err.Error(); !strings.Contains(msg, path) || !strings.Contains(msg, newerMigration) || strings.Contains(msg, "delete") {
+		t.Errorf("message %q must name %s and %s and never say delete", msg, path, newerMigration)
+	}
+
+	raw, err := sql.Open(driverName, path)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if err := raw.Close(); err != nil {
+			t.Errorf("close raw: %v", err)
+		}
+	})
+
+	var n int
+	if err := raw.QueryRowContext(ctx,
+		`SELECT count(*) FROM schema_migrations WHERE version = ?`, newerMigration).Scan(&n); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+
+	if n != 1 {
+		t.Errorf("refused database lost its record of %s", newerMigration)
 	}
 }
 

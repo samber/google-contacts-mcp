@@ -36,6 +36,8 @@ Prebuilt `tar.gz` archives for linux and darwin (amd64 and arm64) are attached t
 
 Flags come before positional arguments, for example `google-contacts-mcp disconnect --db-path /data/db.sqlite alice@example.com`.
 
+`serve`, `rekey` and `disconnect` refuse to open a database that records a migration the binary does not embed, with an error naming the file: an older binary does not run on a database a newer one migrated. Run the newer build again or restore a backup made with the older one; never delete the file.
+
 ## Configuration
 
 Every flag can also be set with an environment variable: the flag name in upper snake case (`--db-path` becomes `DB_PATH`). When both are set, the flag wins. The two secrets can only be set in the environment, so they never appear in process listings.
