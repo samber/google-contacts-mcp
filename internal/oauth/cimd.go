@@ -11,11 +11,14 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/go-jose/go-jose/v3"
 
 	"github.com/samber/google-contacts-mcp/internal/store"
 )
@@ -40,8 +43,10 @@ const (
 	schemeHTTPS = "https"
 	// mediaTypeJSON is the only accepted document Content-Type.
 	mediaTypeJSON = "application/json"
-	// authMethodNone is the only token endpoint auth method: clients are public.
-	authMethodNone = "none"
+	// authMethodNone is the token endpoint auth method of a public client.
+	authMethodNone = store.AuthMethodNone
+	// authMethodPrivateKeyJWT is the only confidential method served: a signed client_assertion.
+	authMethodPrivateKeyJWT = store.AuthMethodPrivateKeyJWT
 	// cacheControlMaxAge is the Cache-Control directive honored for expiry.
 	cacheControlMaxAge = "max-age"
 )
@@ -108,6 +113,21 @@ type clientMetadataDocument struct {
 	ClientName              string   `json:"client_name"`
 	RedirectURIs            []string `json:"redirect_uris"`
 	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+	// The three fields below matter only with private_key_jwt.
+	TokenEndpointAuthSigningAlg string          `json:"token_endpoint_auth_signing_alg"`
+	JWKSURI                     string          `json:"jwks_uri"`
+	JWKS                        json.RawMessage `json:"jwks"`
+}
+
+// clientAuth is how a client authenticates at the token endpoint, as declared
+// by its metadata document and already validated.
+type clientAuth struct {
+	method string
+	// alg, jwks and jwksURI are set only for private_key_jwt; exactly one of
+	// jwks and jwksURI is non-zero.
+	alg     string
+	jwks    *jose.JSONWebKeySet
+	jwksURI string
 }
 
 // NewCIMDFetcher returns a fetcher with an SSRF-guarded HTTP client.
@@ -228,7 +248,8 @@ func (f *CIMDFetcher) Fetch(ctx context.Context, clientID string) (*store.OAuthC
 		return nil, time.Time{}, fmt.Errorf("oauth: decode client metadata: %w", err)
 	}
 
-	if err := validateDocument(clientID, &doc); err != nil {
+	auth, err := validateDocument(clientID, &doc)
+	if err != nil {
 		return nil, time.Time{}, err
 	}
 
@@ -245,6 +266,10 @@ func (f *CIMDFetcher) Fetch(ctx context.Context, clientID string) (*store.OAuthC
 		Name:         name,
 		RedirectURIs: doc.RedirectURIs,
 		ExpiresAt:    expires,
+		AuthMethod:   auth.method,
+		SigningAlg:   auth.alg,
+		JWKS:         auth.jwks,
+		JWKSURI:      auth.jwksURI,
 	}, expires, nil
 }
 
@@ -303,40 +328,93 @@ func validateClientIDURL(id string) error {
 	return nil
 }
 
-func validateDocument(clientID string, doc *clientMetadataDocument) error {
+func validateDocument(clientID string, doc *clientMetadataDocument) (clientAuth, error) {
 	if doc.ClientID != clientID {
-		return fmt.Errorf("oauth: client metadata client_id %q does not match its URL", doc.ClientID)
+		return clientAuth{}, fmt.Errorf("oauth: client metadata client_id %q does not match its URL", doc.ClientID)
 	}
 
-	if doc.TokenEndpointAuthMethod != "" && doc.TokenEndpointAuthMethod != authMethodNone {
-		return fmt.Errorf("oauth: client metadata: token_endpoint_auth_method %q not supported, only %q",
-			doc.TokenEndpointAuthMethod, authMethodNone)
+	auth, err := parseClientAuth(doc)
+	if err != nil {
+		return clientAuth{}, err
 	}
 
 	if utf8.RuneCountInString(strings.TrimSpace(doc.ClientName)) > maxClientNameRunes {
-		return fmt.Errorf("oauth: client metadata: client_name longer than %d characters", maxClientNameRunes)
+		return clientAuth{}, fmt.Errorf("oauth: client metadata: client_name longer than %d characters", maxClientNameRunes)
 	}
 
 	if len(doc.RedirectURIs) == 0 {
-		return errors.New("oauth: client metadata: redirect_uris is empty")
+		return clientAuth{}, errors.New("oauth: client metadata: redirect_uris is empty")
 	}
 
 	if len(doc.RedirectURIs) > maxRedirectURIs {
-		return fmt.Errorf("oauth: client metadata: more than %d redirect_uris", maxRedirectURIs)
+		return clientAuth{}, fmt.Errorf("oauth: client metadata: more than %d redirect_uris", maxRedirectURIs)
 	}
 
 	for _, r := range doc.RedirectURIs {
 		if len(r) > maxRedirectURIBytes {
-			return fmt.Errorf("oauth: client metadata: a redirect_uri is longer than %d bytes", maxRedirectURIBytes)
+			return clientAuth{}, fmt.Errorf("oauth: client metadata: a redirect_uri is longer than %d bytes", maxRedirectURIBytes)
 		}
 
 		u, err := url.Parse(r)
 		if err != nil || !u.IsAbs() || u.Fragment != "" {
-			return fmt.Errorf("oauth: client metadata: redirect_uri %q is not an absolute URI without fragment", r)
+			return clientAuth{}, fmt.Errorf("oauth: client metadata: redirect_uri %q is not an absolute URI without fragment", r)
 		}
 	}
 
-	return nil
+	return auth, nil
+}
+
+// parseClientAuth validates the token endpoint authentication a document
+// declares. A public client's key fields are ignored and never stored, so a
+// public client can never be treated as authenticated.
+func parseClientAuth(doc *clientMetadataDocument) (clientAuth, error) {
+	switch doc.TokenEndpointAuthMethod {
+	case "", authMethodNone:
+		return clientAuth{method: authMethodNone}, nil
+	case authMethodPrivateKeyJWT:
+	default:
+		return clientAuth{}, fmt.Errorf("oauth: client metadata: token_endpoint_auth_method %q not supported, only %q and %q",
+			doc.TokenEndpointAuthMethod, authMethodNone, authMethodPrivateKeyJWT)
+	}
+
+	// fosite compares the assertion's alg to this value exactly, so the
+	// document must name one; guessing a default would refuse every request or
+	// accept an algorithm the client never chose.
+	alg := doc.TokenEndpointAuthSigningAlg
+	if !slices.Contains(allowedSigningAlgs, alg) {
+		return clientAuth{}, fmt.Errorf("oauth: client metadata: token_endpoint_auth_signing_alg %q is not one of %v",
+			alg, allowedSigningAlgs)
+	}
+
+	hasKeys := len(doc.JWKS) > 0 && string(doc.JWKS) != "null"
+	if hasKeys == (doc.JWKSURI != "") {
+		return clientAuth{}, errors.New("oauth: client metadata: private_key_jwt needs exactly one of jwks and jwks_uri")
+	}
+
+	auth := clientAuth{method: authMethodPrivateKeyJWT, alg: alg}
+
+	if doc.JWKSURI != "" {
+		if err := validateJWKSURI(doc.JWKSURI); err != nil {
+			return clientAuth{}, err
+		}
+
+		auth.jwksURI = doc.JWKSURI
+
+		return auth, nil
+	}
+
+	var set jose.JSONWebKeySet
+	if err := json.Unmarshal(doc.JWKS, &set); err != nil {
+		return clientAuth{}, fmt.Errorf("oauth: client metadata: jwks is not a key set: %w", err)
+	}
+
+	if err := validateJWKS(&set, alg); err != nil {
+		return clientAuth{}, err
+	}
+
+	auth.jwks = &set
+
+	return auth, nil
 }
 
 // cacheTTL reads max-age from a Cache-Control header, capped at maxCache.
