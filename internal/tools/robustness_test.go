@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -156,4 +157,68 @@ func callWithTimeout(t *testing.T, h *harness, name string, args any) *mcp.CallT
 	}
 
 	return res
+}
+
+// panickingLogHandler panics with panicSecret on the call log line while
+// onCallLog is set and on the handler panic line while onPanicLog is set;
+// every other record reaches Handler.
+type panickingLogHandler struct {
+	slog.Handler
+
+	onCallLog, onPanicLog *atomic.Bool
+}
+
+func (p panickingLogHandler) Handle(ctx context.Context, rec slog.Record) error {
+	if (rec.Message == msgToolCallLog && p.onCallLog.Load()) || (rec.Message == msgHandlerPanicLog && p.onPanicLog.Load()) {
+		panic(panicSecret)
+	}
+
+	return p.Handler.Handle(ctx, rec)
+}
+
+// TestFinishCallPanicKeepsServing checks that a panic after runTool returned,
+// here in the call log line, answers the internal error instead of crashing
+// the server: the panic is logged with its type and stack, never its value,
+// and a logger that also panics on that line still gets the call answered.
+func TestFinishCallPanicKeepsServing(t *testing.T) {
+	t.Parallel()
+
+	const tool = "list_contact_groups"
+
+	args := map[string]any{}
+
+	var onCallLog, onPanicLog atomic.Bool
+
+	onCallLog.Store(true)
+
+	buf := &syncBuffer{}
+	h := newHarness(t, func(d *Deps) {
+		d.Logger = slog.New(panickingLogHandler{Handler: slog.NewJSONHandler(buf, nil), onCallLog: &onCallLog, onPanicLog: &onPanicLog})
+	})
+	h.fail(tool, args, msgInternal)
+
+	lines := buf.lines(t, msgHandlerPanicLog)
+	if len(lines) != 1 {
+		t.Fatalf("panic lines = %d, want 1:\n%s", len(lines), buf.String())
+	}
+
+	if lines[0]["level"] != slog.LevelError.String() || lines[0]["tool"] != tool || lines[0]["panic_type"] != "string" {
+		t.Errorf("panic line = %v, want ERROR for %s with panic_type string", lines[0], tool)
+	}
+
+	if stack, ok := lines[0]["stack"].(string); !ok || !strings.Contains(stack, "panickingLogHandler") {
+		t.Errorf("panic line has no stack of the panic: %v", lines[0])
+	}
+
+	if strings.Contains(buf.String(), panicSecret) {
+		t.Errorf("logs contain the panic value:\n%s", buf.String())
+	}
+
+	// The recovery survives a logger that panics on its own line too.
+	onPanicLog.Store(true)
+	h.fail(tool, args, msgInternal)
+
+	onCallLog.Store(false)
+	onPanicLog.Store(false)
+	h.ok(tool, args, nil)
 }
