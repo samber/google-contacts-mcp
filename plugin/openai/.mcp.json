@@ -8,7 +8,7 @@
           "auth": {
             "type": "oauth",
             "client": {
-              "mode": "cimd"
+              "mode": "dcr"
             },
             "baseScopes": ["contacts"]
           }
