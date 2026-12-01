@@ -68,7 +68,7 @@ Claude's OAuth callback is `https://claude.ai/api/mcp/auth_callback`. The server
 
 Both listings are named `Google Contacts`. Either review may flag that name as generic or as implying affiliation with Google; rename it in `.agent-plugin/plugin.json` (bump `version`) and in the Claude portal if so.
 
-Package rules worth remembering: one remote MCP server, no `headers`, no credentials in the ZIP, no `.app.json`. The ZIP must use the Agent Plugins layout (`.agent-plugin/plugin.json`, `mcp.json`, `assets/`): the portal rejects a root `plugin.json`. The MCP URL cannot change through the update flow, so the host stays `mcp.google-contacts-mcp.samber.dev`. A change to the package needs a new `version` in `plugin/openai/.agent-plugin/plugin.json`.
+Package rules worth remembering: one remote MCP server, no `headers`, no credentials in the ZIP, no `.app.json`. The ZIP must use the Agent Plugins layout (`.agent-plugin/plugin.json`, `.mcp.json`, `assets/`): the portal rejects a root `plugin.json`, and shows "No MCPs connected" unless the manifest declares `"mcpServers": "./.mcp.json"`. The MCP URL cannot change through the update flow, so the host stays `mcp.google-contacts-mcp.samber.dev`. A change to the package needs a new `version` in `plugin/openai/.agent-plugin/plugin.json`.
 
 `extensions.com.openai.publication.countries` is `[]`, which OpenAI documents as "no country restriction". Omitting the field does not mean the same: it keeps existing targeting. List uppercase country codes in `extensions.com.openai.publication.countries` of `.agent-plugin/plugin.json` to restrict availability. Projects with EU data residency cannot submit MCP plugins today.
 

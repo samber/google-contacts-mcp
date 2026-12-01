@@ -8,6 +8,7 @@
         "url": "https://github.com/samber"
     },
     "homepage": "https://google-contacts-mcp.samber.dev",
+    "mcpServers": "./.mcp.json",
     "interface": {
         "displayName": "Google Contacts",
         "shortDescription": "Manage your Google Contacts",
