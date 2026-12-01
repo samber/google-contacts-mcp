@@ -68,6 +68,17 @@ func (e *fetchStatusError) definitive() bool {
 	return e.status == http.StatusNotFound || e.status == http.StatusGone || e.status == http.StatusBadRequest
 }
 
+// documentError reports a document answered with 200 whose content this
+// server refuses: a wrong media type, an oversize body, invalid JSON, or a
+// client metadata document that fails validation. The owner's host gave a
+// final answer, unlike an outage, so a cached client must not outlive it. Its
+// text can quote the document.
+type documentError struct{ err error }
+
+func (e *documentError) Error() string { return e.err.Error() }
+
+func (e *documentError) Unwrap() error { return e.err }
+
 // nonPublicPrefixes lists ranges netip's Is* predicates do not cover.
 var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),       // "this network"
@@ -245,12 +256,12 @@ func (f *CIMDFetcher) Fetch(ctx context.Context, clientID string) (*store.OAuthC
 
 	var doc clientMetadataDocument
 	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, time.Time{}, fmt.Errorf("oauth: decode client metadata: %w", err)
+		return nil, time.Time{}, &documentError{fmt.Errorf("oauth: decode client metadata: %w", err)}
 	}
 
 	auth, err := validateDocument(clientID, &doc)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, time.Time{}, &documentError{err}
 	}
 
 	name := strings.TrimSpace(doc.ClientName)
@@ -274,16 +285,17 @@ func (f *CIMDFetcher) Fetch(ctx context.Context, clientID string) (*store.OAuthC
 }
 
 // readJSONBody checks that resp carries a document of one of mediaTypes no
-// larger than maxBytes and returns its body.
+// larger than maxBytes and returns its body. A wrong media type or an
+// oversize body is a documentError: the owner's final answer, not an outage.
 func readJSONBody(resp *http.Response, maxBytes int64, mediaTypes ...string) ([]byte, error) {
 	mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || !slices.Contains(mediaTypes, mt) {
-		return nil, fmt.Errorf("oauth: client metadata: content-type %q is not %s",
-			resp.Header.Get("Content-Type"), strings.Join(mediaTypes, " or "))
+		return nil, &documentError{fmt.Errorf("oauth: client metadata: content-type %q is not %s",
+			resp.Header.Get("Content-Type"), strings.Join(mediaTypes, " or "))}
 	}
 
 	if resp.ContentLength > maxBytes {
-		return nil, fmt.Errorf("oauth: client metadata: larger than %d bytes", maxBytes)
+		return nil, &documentError{fmt.Errorf("oauth: client metadata: larger than %d bytes", maxBytes)}
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
@@ -292,7 +304,7 @@ func readJSONBody(resp *http.Response, maxBytes int64, mediaTypes ...string) ([]
 	}
 
 	if int64(len(body)) > maxBytes {
-		return nil, fmt.Errorf("oauth: client metadata: larger than %d bytes", maxBytes)
+		return nil, &documentError{fmt.Errorf("oauth: client metadata: larger than %d bytes", maxBytes)}
 	}
 
 	return body, nil
