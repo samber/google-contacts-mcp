@@ -36,9 +36,9 @@ const (
 	// jwksMinRefreshInterval is the shortest gap between two forced refetches of one jwks_uri.
 	jwksMinRefreshInterval = time.Minute
 	// jwksFetchRate and jwksFetchBurst bound outbound jwks_uri fetches across
-	// all clients. Anyone can register a DCR client or publish a CIMD document
-	// naming any https URL, so without a global budget the server could be
-	// pointed at a third-party host in bulk. Real clients fetch once an hour.
+	// all clients. Anyone can publish a CIMD document naming any https URL, so
+	// without a global budget the server could be pointed at a third-party host
+	// in bulk. Real clients fetch once an hour.
 	jwksFetchRate  rate.Limit = 5
 	jwksFetchBurst int        = 20
 	// maxJWKSCacheEntries bounds the cache: each entry stands for a client

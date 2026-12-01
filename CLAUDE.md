@@ -50,8 +50,8 @@ Other `make` targets: `build`, `coverage` (writes `cover.out`, `cover.html`), `b
 ## Domain jargon
 
 - **CIMD**: Client ID Metadata Document. `client_id` is `https://` URL; server fetches JSON (SSRF guard, 5 s, 64 KiB, cached up to 24 h, served stale max 7 days, dropped on 404/410/400).
-- **DCR**: Dynamic Client Registration (RFC 7591), `POST /oauth/register`, `--enable-dcr`. Registers public clients and `private_key_jwt` clients (inline `jwks` or `jwks_uri`).
-- **`private_key_jwt`**: confidential client authentication (RFC 7523). A CIMD document or DCR request declaring it names `jwks` or `jwks_uri` and one of RS256, PS256, ES256. The client signs a `client_assertion` with `aud` `<base-url>/oauth/token` at `/oauth/token` and `/oauth/revoke`; each `jti` works once. Public clients (`none`) stay PKCE-only and are refused if they send an assertion.
+- **DCR**: Dynamic Client Registration (RFC 7591), `POST /oauth/register`, public clients only, `--enable-dcr`.
+- **`private_key_jwt`**: confidential client authentication (RFC 7523). A CIMD document declaring it names `jwks` or `jwks_uri` and one of RS256, PS256, ES256. The client signs a `client_assertion` with `aud` `<base-url>/oauth/token` at `/oauth/token` and `/oauth/revoke`; each `jti` works once. Public clients (`none`, every DCR client) stay PKCE-only and are refused if they send an assertion.
 - **PKCE**: Proof Key for Code Exchange. S256 only, toward clients and toward Google.
 - **RFC 9207 `iss`**: issuer parameter added to every authorization response.
 - **RFC 8707 `resource`**: must equal `<base-url>/mcp`; tokens get that audience.

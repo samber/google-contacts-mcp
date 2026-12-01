@@ -313,3 +313,39 @@ func TestJWKSFetcher_CacheIsBounded(t *testing.T) {
 		t.Errorf("cache holds %d entries, want %d", got, maxJWKSCacheEntries)
 	}
 }
+
+func TestJWKSFetcher_GlobalBudget(t *testing.T) {
+	t.Parallel()
+
+	h := newJWKSHarness(t, CIMDOptions{})
+	// Two fetches, then a refill of one token per second.
+	h.f.limit = newBucket(rate.Limit(1), 2)
+
+	loc := func(i int) string { return fmt.Sprintf("%s/jwks/%d.json", h.srv.URL, i) }
+
+	for i := range 2 {
+		if _, err := h.f.Resolve(context.Background(), loc(i), false); err != nil {
+			t.Fatalf("Resolve %d inside the budget: %v", i, err)
+		}
+	}
+
+	if _, err := h.f.Resolve(context.Background(), loc(2), false); !errors.Is(err, ErrJWKSRateLimited) {
+		t.Errorf("Resolve past the budget = %v, want ErrJWKSRateLimited", err)
+	}
+
+	// A cached key set is still served once the budget is spent.
+	if _, err := h.f.Resolve(context.Background(), loc(0), false); err != nil {
+		t.Errorf("cached Resolve with a spent budget: %v", err)
+	}
+
+	if got := h.hits.Load(); got != 2 {
+		t.Errorf("%d requests, want 2", got)
+	}
+
+	// Refilled by time, the budget serves new fetches again.
+	h.advance(3 * time.Second)
+
+	if _, err := h.f.Resolve(context.Background(), loc(2), false); err != nil {
+		t.Errorf("Resolve after the budget refilled: %v", err)
+	}
+}

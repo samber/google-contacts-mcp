@@ -17,7 +17,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/go-jose/go-jose/v3"
 	"github.com/ory/fosite"
 	"golang.org/x/sync/singleflight"
 
@@ -238,10 +237,6 @@ type registrationRequest struct {
 	ResponseTypes           []string `json:"response_types"`
 	ClientName              string   `json:"client_name"`
 	ApplicationType         string   `json:"application_type"`
-	// The three fields below matter only with private_key_jwt.
-	TokenEndpointAuthSigningAlg string          `json:"token_endpoint_auth_signing_alg"`
-	JWKSURI                     string          `json:"jwks_uri"`
-	JWKS                        json.RawMessage `json:"jwks"`
 }
 
 type registrationResponse struct {
@@ -252,10 +247,6 @@ type registrationResponse struct {
 	GrantTypes              []string `json:"grant_types"`
 	ResponseTypes           []string `json:"response_types"`
 	ClientName              string   `json:"client_name"`
-	// Set only for a private_key_jwt client, echoing what was registered (RFC 7591 §3.2.1).
-	TokenEndpointAuthSigningAlg string              `json:"token_endpoint_auth_signing_alg,omitempty"`
-	JWKSURI                     string              `json:"jwks_uri,omitempty"`
-	JWKS                        *jose.JSONWebKeySet `json:"jwks,omitempty"`
 }
 
 type registrationError struct {
@@ -264,7 +255,7 @@ type registrationError struct {
 }
 
 // RegisterHandler serves RFC 7591 Dynamic Client Registration for public
-// clients and for private_key_jwt clients, which register their public keys.
+// clients only.
 func (r *ClientResolver) RegisterHandler() http.Handler {
 	return http.HandlerFunc(r.register)
 }
@@ -292,9 +283,7 @@ func (r *ClientResolver) register(w http.ResponseWriter, req *http.Request) {
 	}
 
 	in.ClientName = strings.TrimSpace(in.ClientName)
-
-	auth, code, desc := validateRegistration(&in)
-	if code != "" {
+	if code, desc := validateRegistration(&in); code != "" {
 		r.writeError(w, req, code, desc)
 		return
 	}
@@ -330,10 +319,6 @@ func (r *ClientResolver) register(w http.ResponseWriter, req *http.Request) {
 		Kind:         store.ClientKindDCR,
 		Name:         name,
 		RedirectURIs: in.RedirectURIs,
-		AuthMethod:   auth.method,
-		SigningAlg:   auth.alg,
-		JWKS:         auth.jwks,
-		JWKSURI:      auth.jwksURI,
 	}
 	if err := r.st.SaveClient(req.Context(), c); err != nil {
 		r.log.ErrorContext(req.Context(), "dcr: save client", slog.Any("error", err))
@@ -349,57 +334,41 @@ func (r *ClientResolver) register(w http.ResponseWriter, req *http.Request) {
 		ClientID:                c.ID,
 		ClientIDIssuedAt:        r.now().Unix(),
 		RedirectURIs:            c.RedirectURIs,
-		TokenEndpointAuthMethod: auth.method,
+		TokenEndpointAuthMethod: authMethodNone,
 		GrantTypes:              supportedGrantTypes,
 		ResponseTypes:           supportedResponseTypes,
 		ClientName:              c.Name,
-
-		TokenEndpointAuthSigningAlg: auth.alg,
-		JWKSURI:                     auth.jwksURI,
-		JWKS:                        auth.jwks,
 	})
 }
 
-// validateRegistration returns the client authentication in declares, plus an
-// RFC 7591 error code and description, or empty strings when in is acceptable.
-// A public client's key fields are ignored, as in a CIMD document.
-func validateRegistration(in *registrationRequest) (auth clientAuth, code, desc string) {
-	auth, err := parseClientAuth(&clientMetadataDocument{
-		TokenEndpointAuthMethod:     in.TokenEndpointAuthMethod,
-		TokenEndpointAuthSigningAlg: in.TokenEndpointAuthSigningAlg,
-		JWKSURI:                     in.JWKSURI,
-		JWKS:                        in.JWKS,
-	})
-	if err != nil {
-		return clientAuth{}, errInvalidClientMetadata, err.Error()
+// validateRegistration returns an RFC 7591 error code and description, or
+// empty strings when in is acceptable.
+func validateRegistration(in *registrationRequest) (code, desc string) {
+	if in.TokenEndpointAuthMethod != "" && in.TokenEndpointAuthMethod != authMethodNone {
+		return errInvalidClientMetadata, "only public clients are supported: token_endpoint_auth_method must be \"none\""
 	}
 
 	if in.ApplicationType != "" && in.ApplicationType != applicationTypeWeb && in.ApplicationType != applicationTypeNative {
-		return clientAuth{}, errInvalidClientMetadata, "application_type must be \"web\" or \"native\""
+		return errInvalidClientMetadata, "application_type must be \"web\" or \"native\""
 	}
 
 	for _, g := range in.GrantTypes {
 		if !slices.Contains(supportedGrantTypes, g) {
-			return clientAuth{}, errInvalidClientMetadata, fmt.Sprintf("unsupported grant_type %q", g)
+			return errInvalidClientMetadata, fmt.Sprintf("unsupported grant_type %q", g)
 		}
 	}
 
 	for _, rt := range in.ResponseTypes {
 		if !slices.Contains(supportedResponseTypes, rt) {
-			return clientAuth{}, errInvalidClientMetadata, fmt.Sprintf("unsupported response_type %q", rt)
+			return errInvalidClientMetadata, fmt.Sprintf("unsupported response_type %q", rt)
 		}
 	}
 
 	if utf8.RuneCountInString(in.ClientName) > maxClientNameRunes {
-		return clientAuth{}, errInvalidClientMetadata, fmt.Sprintf("client_name must be at most %d characters", maxClientNameRunes)
+		return errInvalidClientMetadata, fmt.Sprintf("client_name must be at most %d characters", maxClientNameRunes)
 	}
 
-	code, desc = validateRedirectURIs(in.RedirectURIs)
-	if code != "" {
-		return clientAuth{}, code, desc
-	}
-
-	return auth, "", ""
+	return validateRedirectURIs(in.RedirectURIs)
 }
 
 // validateRedirectURIs applies the redirect_uris rules of validateRegistration.
