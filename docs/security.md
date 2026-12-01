@@ -5,6 +5,7 @@
 - Google tokens are encrypted with AES-256-GCM, bound to the user they belong to. Keys rotate with `genkey` and `rekey`.
 - Client metadata documents are fetched over HTTPS from public addresses only, with a 5-second timeout and a 64 KiB cap. A cached document is served at most 7 days past its expiry while its host is down, and dropped as soon as the host answers 404, 410 or 400.
 - Registered and fetched clients may list at most 10 redirect URIs of 2 KiB each and a name of 100 characters.
+- The sign-in start (`/oauth/authorize`) refuses, before storing anything, a repeated parameter (`resource` may appear up to 4 times), a `state` over 512 bytes and any other parameter over 4 KiB.
 - Tools accept only `people/c<digits>` contact names and `contactGroups/<id>` group names, so no argument can reach another People API resource.
 - The consent page shows the client's name and the host it will redirect you to, so a malicious client cannot pass itself off as Claude without you seeing where you will land.
 - Logs never contain tokens, codes, secrets or Google responses. Metrics carry no user or client identifiers and sit behind basic authentication.
