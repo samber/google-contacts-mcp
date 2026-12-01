@@ -595,3 +595,57 @@ func TestLoad_UnknownCommand(t *testing.T) {
 		}
 	}
 }
+
+// TestLoad_GoogleCredentialsTrimmed checks that whitespace around the Google
+// client id and secret is dropped: a value read from a file often ends with a
+// newline, and Google then refuses every token exchange as invalid_client.
+func TestLoad_GoogleCredentialsTrimmed(t *testing.T) {
+	t.Parallel()
+
+	secret := requiredEnv[envGoogleClientSecret]
+
+	// requiredArgs without --google-client-id, so the id comes from the env.
+	cfg, err := Load(CmdServe, requiredArgs[:1], envFunc(map[string]string{
+		EnvName(flagGoogleClientID): " client-id\n",
+		envGoogleClientSecret:       "\t" + secret + "\n",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if cfg.GoogleClientID != "client-id" {
+		t.Errorf("GoogleClientID = %q, want trimmed", cfg.GoogleClientID)
+	}
+
+	if cfg.GoogleClientSecret != secret {
+		t.Errorf("GoogleClientSecret = %q, want trimmed", cfg.GoogleClientSecret)
+	}
+
+	want := reqGoogleClientSecret + " is required"
+	if _, err := Load(CmdServe, withArgs(), envFunc(map[string]string{envGoogleClientSecret: " \n"})); err == nil ||
+		!strings.Contains(err.Error(), want) {
+		t.Errorf("whitespace-only secret: err = %v, want %q", err, want)
+	}
+}
+
+// TestLoad_EncryptionKeysTrimmed checks that whitespace around ENCRYPTION_KEYS
+// is dropped at load, so a whitespace-only value fails as missing instead of
+// passing the required check and failing later at keyring parse.
+func TestLoad_EncryptionKeysTrimmed(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := Load(CmdServe, withArgs(), envFunc(map[string]string{envEncryptionKeys: " " + testEncryptionKeys + "\n"}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if cfg.EncryptionKeys != testEncryptionKeys {
+		t.Errorf("EncryptionKeys = %q, want trimmed", cfg.EncryptionKeys)
+	}
+
+	want := reqEncryptionKeys + " is required"
+	if _, err := Load(CmdServe, withArgs(), envFunc(map[string]string{envEncryptionKeys: " \n"})); err == nil ||
+		!strings.Contains(err.Error(), want) {
+		t.Errorf("whitespace-only keys: err = %v, want %q", err, want)
+	}
+}
