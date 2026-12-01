@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -62,6 +63,11 @@ var (
 	ErrNotFound = errors.New("store: not found")
 	// ErrAmbiguous reports an e-mail shared by several users; look them up by sub.
 	ErrAmbiguous = errors.New("store: e-mail matches several users")
+	// ErrUnknownMigration reports a database recording a migration this
+	// binary does not embed: most likely an older binary opened a database a
+	// newer build migrated. Open wraps it with the file path; the file must
+	// not be deleted.
+	ErrUnknownMigration = errors.New("store: database written by another build")
 )
 
 // Store is the SQLite-backed persistence layer.
@@ -116,7 +122,7 @@ func (s *Store) init(ctx context.Context, path string) error {
 		return fmt.Errorf("store: chmod db: %w", err)
 	}
 
-	return s.migrate(ctx)
+	return s.migrate(ctx, path)
 }
 
 // Close writes the pending last_seen_at updates, then closes the database.
@@ -129,8 +135,19 @@ func (s *Store) Close() error {
 }
 
 // migrate applies every embedded migration not yet listed in
-// schema_migrations, in filename order, each in its own transaction.
-func (s *Store) migrate(ctx context.Context) error {
+// schema_migrations, in filename order, each in its own transaction. A
+// database recording a migration this binary does not embed fails with
+// ErrUnknownMigration before any migration runs, so its file is left as it was.
+func (s *Store) migrate(ctx context.Context, path string) error {
+	names, err := embeddedMigrations()
+	if err != nil {
+		return err
+	}
+
+	if err := s.checkSchemaVersions(ctx, path, names); err != nil {
+		return err
+	}
+
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version    TEXT    PRIMARY KEY,
 		applied_at INTEGER NOT NULL
@@ -138,9 +155,20 @@ func (s *Store) migrate(ctx context.Context) error {
 		return fmt.Errorf("store: create schema_migrations: %w", err)
 	}
 
+	for _, name := range names {
+		if err := s.applyMigration(ctx, name); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// embeddedMigrations lists the embedded migration files in filename order.
+func embeddedMigrations() ([]string, error) {
 	entries, err := fs.ReadDir(migrationsFS, migrationsDir)
 	if err != nil {
-		return fmt.Errorf("store: list migrations: %w", err)
+		return nil, fmt.Errorf("store: list migrations: %w", err)
 	}
 
 	names := make([]string, 0, len(entries))
@@ -152,13 +180,61 @@ func (s *Store) migrate(ctx context.Context) error {
 
 	sort.Strings(names)
 
-	for _, name := range names {
-		if err := s.applyMigration(ctx, name); err != nil {
-			return err
+	return names, nil
+}
+
+// checkSchemaVersions refuses a database recording a migration the binary
+// does not embed (ErrUnknownMigration). It reads only, and runs before any
+// write; a new file (no schema_migrations table) passes.
+func (s *Store) checkSchemaVersions(ctx context.Context, path string, embedded []string) error {
+	var tables int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`).Scan(&tables); err != nil {
+		return fmt.Errorf("store: check schema: %w", err)
+	}
+
+	if tables == 0 {
+		return nil
+	}
+
+	applied, err := s.appliedVersions(ctx)
+	if err != nil {
+		return err
+	}
+
+	for _, v := range applied {
+		if !slices.Contains(embedded, v) {
+			return fmt.Errorf("%w: database %s records migration %s, which this binary does not have; "+
+				"run the build that wrote it or restore a backup made with this one", ErrUnknownMigration, path, v)
 		}
 	}
 
 	return nil
+}
+
+// appliedVersions lists the versions recorded in schema_migrations.
+func (s *Store) appliedVersions(ctx context.Context) (versions []string, err error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list applied migrations: %w", err)
+	}
+
+	defer func() { err = errors.Join(err, rows.Close()) }()
+
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, fmt.Errorf("store: list applied migrations: %w", err)
+		}
+
+		versions = append(versions, v)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list applied migrations: %w", err)
+	}
+
+	return versions, nil
 }
 
 func (s *Store) applyMigration(ctx context.Context, name string) (err error) {
