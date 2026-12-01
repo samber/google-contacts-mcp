@@ -1,7 +1,7 @@
 {
     "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
     "name": "google-contacts",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "Search, read, create, update and delete your Google Contacts, and manage contact groups, from ChatGPT. Hosted MCP server with OAuth sign-in through your Google account.",
     "author": {
         "name": "Samuel Berthe",
