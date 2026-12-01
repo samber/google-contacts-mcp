@@ -349,3 +349,51 @@ func TestJWKSFetcher_GlobalBudget(t *testing.T) {
 		t.Errorf("Resolve after the budget refilled: %v", err)
 	}
 }
+
+func TestKeepSignatureKeys(t *testing.T) {
+	t.Parallel()
+
+	k1, k2 := newECKey(t, elliptic.P256()), newECKey(t, elliptic.P256())
+
+	tests := []struct {
+		name     string
+		keys     []jose.JSONWebKey
+		wantKIDs []string
+		wantErr  bool
+	}{
+		{"use sig kept", []jose.JSONWebKey{{Key: &k1.PublicKey, KeyID: "k1", Use: jwkUseSig}}, []string{"k1"}, false},
+		{"use omitted becomes sig", []jose.JSONWebKey{{Key: &k1.PublicKey, KeyID: "k1"}}, []string{"k1"}, false},
+		{"encryption key dropped", []jose.JSONWebKey{
+			{Key: &k1.PublicKey, KeyID: "k1", Use: "enc"},
+			{Key: &k2.PublicKey, KeyID: "k2"},
+		}, []string{"k2"}, false},
+		{"no signature key left", []jose.JSONWebKey{{Key: &k1.PublicKey, KeyID: "k1", Use: "enc"}}, nil, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			set := &jose.JSONWebKeySet{Keys: tt.keys}
+
+			err := keepSignatureKeys(set)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+
+			if err != nil {
+				return
+			}
+
+			if len(set.Keys) != len(tt.wantKIDs) {
+				t.Fatalf("kept %d keys, want %v", len(set.Keys), tt.wantKIDs)
+			}
+
+			for i, k := range set.Keys {
+				if k.KeyID != tt.wantKIDs[i] || k.Use != jwkUseSig {
+					t.Errorf("key %d = kid %q use %q, want kid %q use %q", i, k.KeyID, k.Use, tt.wantKIDs[i], jwkUseSig)
+				}
+			}
+		})
+	}
+}
