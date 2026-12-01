@@ -486,7 +486,11 @@ func (s *Server) approveRedirect(ctx context.Context, form url.Values) (approved
 	}
 
 	if err != nil {
-		s.log.InfoContext(ctx, "oauth: unknown client", slog.String("client_id", clientID), slog.Any("error", err))
+		// The error can quote a refused document: only its class goes above debug.
+		s.log.InfoContext(ctx, "oauth: unknown client",
+			slog.String("client_id", clientID), slog.String("reason", clientErrorClass(err)))
+		s.log.DebugContext(ctx, "oauth: unknown client detail",
+			slog.String("client_id", clientID), slog.Any("error", err))
 
 		return approvedRedirect{}, &page{
 			status: http.StatusBadRequest, Title: "Unknown application",
@@ -514,6 +518,31 @@ func (s *Server) approveRedirect(ctx context.Context, form url.Values) (approved
 	}
 
 	return approvedRedirect{clientID: clientID, uri: redirect}, nil
+}
+
+// Classes of a failed client lookup, safe to log above debug.
+const (
+	clientErrDocumentRefused = "document_refused"
+	clientErrFetchFailed     = "fetch_failed"
+	clientErrNotFound        = "not_found"
+)
+
+// clientErrorClass names why a client lookup failed without quoting the error,
+// whose text can repeat the refused document.
+func clientErrorClass(err error) string {
+	if _, refused := errors.AsType[*documentError](err); refused {
+		return clientErrDocumentRefused
+	}
+
+	if errors.Is(err, fosite.ErrNotFound) {
+		return clientErrNotFound
+	}
+
+	if se, ok := errors.AsType[*fetchStatusError](err); ok && se.definitive() {
+		return clientErrNotFound
+	}
+
+	return clientErrFetchFailed
 }
 
 // checkPKCE requires an S256 code challenge (RFC 7636 §4.2: 43 to 128
