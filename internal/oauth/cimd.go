@@ -238,7 +238,7 @@ func (f *CIMDFetcher) Fetch(ctx context.Context, clientID string) (*store.OAuthC
 		return nil, time.Time{}, &fetchStatusError{status: resp.StatusCode}
 	}
 
-	body, err := readMetadataBody(resp, f.opts.MaxBytes)
+	body, err := readJSONBody(resp, f.opts.MaxBytes, mediaTypeJSON)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -273,13 +273,13 @@ func (f *CIMDFetcher) Fetch(ctx context.Context, clientID string) (*store.OAuthC
 	}, expires, nil
 }
 
-// readMetadataBody checks that resp carries a JSON document no larger than
-// maxBytes and returns its body.
-func readMetadataBody(resp *http.Response, maxBytes int64) ([]byte, error) {
+// readJSONBody checks that resp carries a document of one of mediaTypes no
+// larger than maxBytes and returns its body.
+func readJSONBody(resp *http.Response, maxBytes int64, mediaTypes ...string) ([]byte, error) {
 	mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil || mt != mediaTypeJSON {
+	if err != nil || !slices.Contains(mediaTypes, mt) {
 		return nil, fmt.Errorf("oauth: client metadata: content-type %q is not %s",
-			resp.Header.Get("Content-Type"), mediaTypeJSON)
+			resp.Header.Get("Content-Type"), strings.Join(mediaTypes, " or "))
 	}
 
 	if resp.ContentLength > maxBytes {

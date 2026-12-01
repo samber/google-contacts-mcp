@@ -23,6 +23,8 @@ const (
 	rsaTestBits = 2048
 	// rsaWeakBits is below the accepted minimum.
 	rsaWeakBits = 1024
+	// algNone is the unsigned JWS algorithm, which a client must never be allowed to use.
+	algNone = "none"
 )
 
 func newECKey(t *testing.T, curve elliptic.Curve) *ecdsa.PrivateKey {
@@ -163,7 +165,7 @@ func TestFetch_PrivateKeyJWTRejected(t *testing.T) {
 		{"neither jwks nor jwks_uri", func(d map[string]any) { d["token_endpoint_auth_signing_alg"] = algES256 }},
 		{"missing alg", func(d map[string]any) { d["jwks"] = okJWKS() }},
 		{"alg none", func(d map[string]any) {
-			d["token_endpoint_auth_signing_alg"] = "none"
+			d["token_endpoint_auth_signing_alg"] = algNone
 			d["jwks"] = okJWKS()
 		}},
 		{"alg HS256", func(d map[string]any) {
