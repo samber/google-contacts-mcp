@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -8,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1290,4 +1292,66 @@ func TestAuthorize_CIMDBudgetSpent(t *testing.T) {
 	params := authorizeParams(newPKCE())
 	params.Set("client_id", "https://unknown-client.example.com/client.json")
 	errorPage(t, e.get("/oauth/authorize?"+params.Encode()), http.StatusTooManyRequests, "Too many sign-ins")
+}
+
+// TestAuthorize_UnknownClientLogsReasonOnly checks that a failed client lookup
+// logs its class above debug and never the error, whose text can quote a
+// refused client metadata document.
+func TestAuthorize_UnknownClientLogsReasonOnly(t *testing.T) {
+	t.Parallel()
+
+	// refusedMarker sits only in the refused document, as an invalid redirect URI.
+	const refusedMarker = "refused-document-marker"
+
+	tests := []struct {
+		name   string
+		write  func(t *testing.T, w http.ResponseWriter, r *http.Request)
+		reason string
+	}{
+		{"refused document", func(t *testing.T, w http.ResponseWriter, r *http.Request) {
+			t.Helper()
+
+			doc := docFor(r)
+			doc["redirect_uris"] = []string{refusedMarker}
+			writeJSON(t, w, doc)
+		}, clientErrDocumentRefused},
+		{"withdrawn document", func(_ *testing.T, w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusGone)
+		}, clientErrNotFound},
+		{"host outage", func(_ *testing.T, w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}, clientErrFetchFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				tt.write(t, w, r)
+			}))
+			defer srv.Close()
+
+			var logs bytes.Buffer
+
+			e := newEnv(t)
+			e.fetcher = newTestFetcher(t, srv, CIMDOptions{AllowPrivate: true})
+			e.srv, e.mux = e.newServer(testBaseURL)
+			e.srv.log = slog.New(slog.NewTextHandler(&logs, nil))
+
+			params := authorizeParams(newPKCE())
+			params.Set("client_id", srv.URL+testDocPath)
+			errorPage(t, e.get("/oauth/authorize?"+params.Encode()), http.StatusBadRequest)
+
+			out := logs.String()
+			for _, want := range []string{"oauth: unknown client", "reason=" + tt.reason} {
+				if !strings.Contains(out, want) {
+					t.Errorf("log lacks %q:\n%s", want, out)
+				}
+			}
+
+			if strings.Contains(out, refusedMarker) || strings.Contains(out, "error=") {
+				t.Errorf("log quotes the lookup error:\n%s", out)
+			}
+		})
+	}
 }
