@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -618,6 +619,176 @@ func TestGetClient_CIMDStalenessCapped(t *testing.T) {
 
 	if _, err := r.GetClient(ctx, id); err == nil {
 		t.Fatal("stale copy served past the cap")
+	}
+}
+
+// refusedDocHost appears only in refused documents, so a log quoting one
+// would carry it.
+const refusedDocHost = "refused.example.net"
+
+func TestGetClient_CIMDRefusedRefetchDropsRow(t *testing.T) {
+	t.Parallel()
+
+	writeBody := func(t *testing.T, w http.ResponseWriter, contentType string, body []byte) {
+		t.Helper()
+		w.Header().Set("Content-Type", contentType)
+
+		if _, err := w.Write(body); err != nil {
+			t.Errorf("write: %v", err)
+		}
+	}
+
+	docJSON := func(t *testing.T, doc map[string]any) []byte {
+		t.Helper()
+
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+
+		return raw
+	}
+
+	tests := []struct {
+		name  string
+		write func(t *testing.T, w http.ResponseWriter, r *http.Request)
+	}{
+		{"malformed json", func(t *testing.T, w http.ResponseWriter, _ *http.Request) {
+			t.Helper()
+			writeBody(t, w, mediaTypeJSON, []byte(`{"client_id": "https://`+refusedDocHost))
+		}},
+		{"wrong content type", func(t *testing.T, w http.ResponseWriter, r *http.Request) {
+			t.Helper()
+			writeBody(t, w, "text/html", docJSON(t, docFor(r)))
+		}},
+		{"oversize body", func(_ *testing.T, w http.ResponseWriter, _ *http.Request) {
+			// A declared length over the cap is refused before any body is read.
+			w.Header().Set("Content-Type", mediaTypeJSON)
+			w.Header().Set("Content-Length", strconv.FormatInt(defaultMaxBytes+1, 10))
+		}},
+		{"client_id mismatch", func(t *testing.T, w http.ResponseWriter, r *http.Request) {
+			t.Helper()
+
+			doc := docFor(r)
+			doc[paramClientID] = "https://" + refusedDocHost + testDocPath
+			writeJSON(t, w, doc)
+		}},
+		{"unsupported auth method", func(t *testing.T, w http.ResponseWriter, r *http.Request) {
+			t.Helper()
+
+			doc := docFor(r)
+			doc["token_endpoint_auth_method"] = "client_secret_basic"
+			doc["client_name"] = refusedDocHost
+			writeJSON(t, w, doc)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var bad atomic.Bool
+
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if bad.Load() {
+					tt.write(t, w, r)
+					return
+				}
+
+				w.Header().Set("Cache-Control", "max-age=60")
+				writeJSON(t, w, docFor(r))
+			}))
+			defer srv.Close()
+
+			var logs bytes.Buffer
+
+			now := fetchNow
+			f := newTestFetcher(t, srv, CIMDOptions{AllowPrivate: true})
+			f.now = func() time.Time { return now }
+			st := openStore(t)
+			r := NewClientResolver(st, f)
+			r.now = func() time.Time { return now }
+			r.log = slog.New(slog.NewTextHandler(&logs, nil))
+			ctx := context.Background()
+			id := srv.URL + testDocPath
+
+			if _, err := r.GetClient(ctx, id); err != nil {
+				t.Fatalf("first fetch: %v", err)
+			}
+
+			now = now.Add(2 * time.Minute)
+
+			bad.Store(true)
+
+			if _, err := r.GetClient(ctx, id); err == nil {
+				t.Fatal("refused document served the cached client")
+			}
+
+			if _, err := st.ClientByID(ctx, id); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("cached row kept: %v", err)
+			}
+
+			out := logs.String()
+			for _, want := range []string{"level=WARN", "cached copy deleted", "client_id=" + id} {
+				if !strings.Contains(out, want) {
+					t.Errorf("log lacks %q:\n%s", want, out)
+				}
+			}
+
+			if strings.Contains(out, refusedDocHost) {
+				t.Errorf("log quotes the refused document:\n%s", out)
+			}
+
+			// Once the host serves a valid document again, the client resolves.
+			bad.Store(false)
+
+			if _, err := r.GetClient(ctx, id); err != nil {
+				t.Fatalf("GetClient after the fix: %v", err)
+			}
+		})
+	}
+}
+
+func TestGetClient_CIMDTransientRefetchFailureServesStale(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		fail func(srv *httptest.Server, status *atomic.Int64)
+	}{
+		{"status 500", func(_ *httptest.Server, status *atomic.Int64) { status.Store(http.StatusInternalServerError) }},
+		{"status 503", func(_ *httptest.Server, status *atomic.Int64) { status.Store(http.StatusServiceUnavailable) }},
+		{"host down", func(srv *httptest.Server, _ *atomic.Int64) { srv.Close() }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv, _, status := cimdServer(t)
+			now := fetchNow
+			f := newTestFetcher(t, srv, CIMDOptions{AllowPrivate: true})
+			f.now = func() time.Time { return now }
+			st := openStore(t)
+			r := NewClientResolver(st, f)
+			r.now = func() time.Time { return now }
+			ctx := context.Background()
+			id := srv.URL + testDocPath
+
+			if _, err := r.GetClient(ctx, id); err != nil {
+				t.Fatalf("first fetch: %v", err)
+			}
+
+			now = now.Add(2 * time.Minute)
+
+			tt.fail(srv, status)
+
+			if c, err := r.GetClient(ctx, id); err != nil || c.GetID() != id {
+				t.Fatalf("stale lookup = %v, %v, want the cached client", c, err)
+			}
+
+			if _, err := st.ClientByID(ctx, id); err != nil {
+				t.Errorf("cached row dropped on a transient failure: %v", err)
+			}
+		})
 	}
 }
 

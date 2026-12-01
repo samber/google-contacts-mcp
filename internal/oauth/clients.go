@@ -169,9 +169,15 @@ func (r *ClientResolver) cimdClient(ctx context.Context, id string) (fosite.Clie
 // afterFetchFailure decides what a failed CIMD (re)fetch yields. A transient
 // failure (outage, timeout, spent fetch budget) serves the cached document for
 // up to maxStaleness past its expiry, so token refresh keeps working for
-// connected users. A definitive answer from the client's host (404, 410, 400)
-// means the document is gone: the cached row is deleted and the client fails.
+// connected users. A definitive answer from the client's host means the
+// document is gone (404, 410, 400) or refused (a 200 whose content fails
+// validation): the cached row is deleted and the client fails, so an old
+// authentication configuration never outlives the owner's new answer.
 func (r *ClientResolver) afterFetchFailure(ctx context.Context, id string, cached *store.OAuthClient, err error) (fosite.Client, error) {
+	if _, refused := errors.AsType[*documentError](err); refused {
+		return r.dropRefusedClient(ctx, id, cached, err)
+	}
+
 	var se *fetchStatusError
 	if errors.As(err, &se) && se.definitive() {
 		if cached != nil {
@@ -193,6 +199,23 @@ func (r *ClientResolver) afterFetchFailure(ctx context.Context, id string, cache
 
 		return cached, nil
 	}
+
+	return nil, fmt.Errorf("oauth: resolve client %q: %w", id, err)
+}
+
+// dropRefusedClient deletes the cached copy of a client whose host answered
+// with a document this server refuses, and fails the lookup. The refusal text
+// can quote the document, so the log carries the client id only.
+func (r *ClientResolver) dropRefusedClient(ctx context.Context, id string, cached *store.OAuthClient, err error) (fosite.Client, error) {
+	if cached != nil {
+		if derr := r.st.DeleteClient(context.WithoutCancel(ctx), id); derr != nil {
+			r.log.ErrorContext(ctx, "oauth: delete refused client metadata",
+				slog.String("client_id", id), slog.Any("error", derr))
+		}
+	}
+
+	r.log.WarnContext(ctx, "oauth: client metadata refused, cached copy deleted",
+		slog.String("client_id", id), slog.Bool("had_cached_copy", cached != nil))
 
 	return nil, fmt.Errorf("oauth: resolve client %q: %w", id, err)
 }
