@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
 	"net/url"
 	"path/filepath"
@@ -9,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v3"
 	"github.com/ory/fosite"
 )
 
@@ -177,19 +181,239 @@ func assertClientLookupFailures(t *testing.T, s *Store) {
 	}
 }
 
-func TestClientAssertionJWT_NoOp(t *testing.T) {
+func TestClientAssertionJWT_FirstUseAccepted(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 
 	s, _ := setupOAuth(t)
-	if err := s.SetClientAssertionJWT(ctx, "jti", testNow); err != nil {
-		t.Errorf("SetClientAssertionJWT: %v", err)
+	if err := s.ClientAssertionJWTValid(ctx, "jti"); err != nil {
+		t.Errorf("ClientAssertionJWTValid on unseen jti: %v", err)
 	}
 
-	if err := s.ClientAssertionJWTValid(ctx, "jti"); err != nil {
-		t.Errorf("ClientAssertionJWTValid: %v", err)
+	if err := s.SetClientAssertionJWT(ctx, "jti", testNow.Add(time.Minute)); err != nil {
+		t.Errorf("SetClientAssertionJWT: %v", err)
 	}
+}
+
+func TestClientAssertionJWT_ReplayRefused(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	s, _ := setupOAuth(t)
+	if err := s.SetClientAssertionJWT(ctx, "jti", testNow.Add(time.Minute)); err != nil {
+		t.Fatalf("first SetClientAssertionJWT: %v", err)
+	}
+
+	if err := s.ClientAssertionJWTValid(ctx, "jti"); !errors.Is(err, fosite.ErrJTIKnown) {
+		t.Errorf("ClientAssertionJWTValid on used jti = %v, want ErrJTIKnown", err)
+	}
+
+	if err := s.SetClientAssertionJWT(ctx, "jti", testNow.Add(time.Minute)); !errors.Is(err, fosite.ErrJTIKnown) {
+		t.Errorf("second SetClientAssertionJWT = %v, want ErrJTIKnown", err)
+	}
+}
+
+func TestClientAssertionJWT_ConcurrentSet(t *testing.T) {
+	t.Parallel()
+
+	const workers = 16
+
+	ctx := context.Background()
+	s, _ := setupOAuth(t)
+
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		wins int
+	)
+
+	for range workers {
+		wg.Go(func() {
+			if err := s.SetClientAssertionJWT(ctx, "jti", testNow.Add(time.Minute)); err == nil {
+				mu.Lock()
+				wins++
+				mu.Unlock()
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if wins != 1 {
+		t.Errorf("%d concurrent uses of one jti succeeded, want exactly 1", wins)
+	}
+}
+
+func TestClientAssertionJWT_ReusableAfterExpiry(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	s, _ := setupOAuth(t)
+	if err := s.SetClientAssertionJWT(ctx, "jti", testNow.Add(time.Minute)); err != nil {
+		t.Fatalf("SetClientAssertionJWT: %v", err)
+	}
+
+	s.now = func() time.Time { return testNow.Add(time.Minute + time.Second) }
+
+	if err := s.ClientAssertionJWTValid(ctx, "jti"); err != nil {
+		t.Errorf("ClientAssertionJWTValid after expiry = %v, want nil", err)
+	}
+
+	if err := s.SetClientAssertionJWT(ctx, "jti", s.now().Add(time.Minute)); err != nil {
+		t.Errorf("SetClientAssertionJWT after expiry = %v, want nil", err)
+	}
+}
+
+func TestClientAssertionJWT_ExpiryBoundary(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	s, _ := setupOAuth(t)
+
+	// A row expiring exactly now still counts as used: the assertion's own exp
+	// check is inclusive, so the same assertion could still verify this second.
+	if err := s.SetClientAssertionJWT(ctx, "at-now", testNow); err != nil {
+		t.Fatalf("SetClientAssertionJWT at now: %v", err)
+	}
+
+	if err := s.ClientAssertionJWTValid(ctx, "at-now"); !errors.Is(err, fosite.ErrJTIKnown) {
+		t.Errorf("jti expiring now = %v, want ErrJTIKnown", err)
+	}
+}
+
+func TestClientAssertionJWT_ExpTooFar(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	s, _ := setupOAuth(t)
+	if err := s.SetClientAssertionJWT(ctx, "at-cap", testNow.Add(maxAssertionLifetime)); err != nil {
+		t.Errorf("exp exactly at cap = %v, want nil", err)
+	}
+
+	err := s.SetClientAssertionJWT(ctx, "past-cap", testNow.Add(maxAssertionLifetime+time.Second))
+	if err == nil {
+		t.Error("exp one second past cap accepted, want error")
+	}
+}
+
+func TestClientAssertionJWT_ExpiredRowsDeleted(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	s, _ := setupOAuth(t)
+	if err := s.SetClientAssertionJWT(ctx, "old", testNow.Add(time.Minute)); err != nil {
+		t.Fatalf("SetClientAssertionJWT: %v", err)
+	}
+
+	n, err := s.DeleteExpired(ctx, testNow.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("DeleteExpired: %v", err)
+	}
+
+	if n != 1 {
+		t.Errorf("DeleteExpired removed %d rows, want 1", n)
+	}
+
+	var rows int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM oauth_client_assertions`).Scan(&rows); err != nil {
+		t.Fatalf("count assertions: %v", err)
+	}
+
+	if rows != 0 {
+		t.Errorf("%d assertion rows left, want 0", rows)
+	}
+}
+
+func TestOAuthClient_PrivateKeyJWTRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	s, _ := setupOAuth(t)
+
+	jwks := &jose.JSONWebKeySet{Keys: []jose.JSONWebKey{testECPublicKey(t)}}
+	want := &OAuthClient{
+		ID: "https://chatgpt.example.com/client.json", Kind: ClientKindCIMD, Name: "Chat",
+		RedirectURIs: []string{"https://chatgpt.example.com/cb"},
+		AuthMethod:   AuthMethodPrivateKeyJWT, SigningAlg: "ES256", JWKS: jwks,
+	}
+
+	if err := s.SaveClient(ctx, want); err != nil {
+		t.Fatalf("SaveClient: %v", err)
+	}
+
+	got, err := s.ClientByID(ctx, want.ID)
+	if err != nil {
+		t.Fatalf("ClientByID: %v", err)
+	}
+
+	if got.GetTokenEndpointAuthMethod() != AuthMethodPrivateKeyJWT ||
+		got.GetTokenEndpointAuthSigningAlgorithm() != "ES256" ||
+		got.GetJSONWebKeysURI() != "" || got.GetJSONWebKeys() == nil || len(got.GetJSONWebKeys().Keys) != 1 {
+		t.Errorf("round trip lost auth fields: %+v", got)
+	}
+
+	if got.IsPublic() {
+		t.Error("private_key_jwt client reports IsPublic() = true")
+	}
+
+	uriClient := &OAuthClient{
+		ID: "https://other.example.com/client.json", Kind: ClientKindCIMD, Name: "Other",
+		RedirectURIs: []string{"https://other.example.com/cb"},
+		AuthMethod:   AuthMethodPrivateKeyJWT, SigningAlg: "RS256", JWKSURI: "https://other.example.com/jwks.json",
+	}
+	if err := s.SaveClient(ctx, uriClient); err != nil {
+		t.Fatalf("SaveClient jwks_uri: %v", err)
+	}
+
+	gotURI, err := s.ClientByID(ctx, uriClient.ID)
+	if err != nil {
+		t.Fatalf("ClientByID jwks_uri: %v", err)
+	}
+
+	if gotURI.GetJSONWebKeysURI() != uriClient.JWKSURI || gotURI.GetJSONWebKeys() != nil {
+		t.Errorf("jwks_uri round trip: uri=%q keys=%v", gotURI.GetJSONWebKeysURI(), gotURI.GetJSONWebKeys())
+	}
+}
+
+func TestOAuthClient_IsPublic(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		method string
+		want   bool
+	}{
+		{"", true},
+		{AuthMethodNone, true},
+		{AuthMethodPrivateKeyJWT, false},
+	}
+
+	for _, tc := range tests {
+		c := &OAuthClient{AuthMethod: tc.method}
+		if got := c.IsPublic(); got != tc.want {
+			t.Errorf("IsPublic() with method %q = %v, want %v", tc.method, got, tc.want)
+		}
+	}
+
+	if got := (&OAuthClient{}).GetTokenEndpointAuthMethod(); got != AuthMethodNone {
+		t.Errorf("empty AuthMethod reports %q, want %q", got, AuthMethodNone)
+	}
+}
+
+func testECPublicKey(t *testing.T) jose.JSONWebKey {
+	t.Helper()
+
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+
+	return jose.JSONWebKey{Key: &priv.PublicKey, KeyID: "k1", Algorithm: "ES256", Use: "sig"}
 }
 
 func TestAuthorizeCode_RoundTrip(t *testing.T) {

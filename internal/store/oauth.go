@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/go-jose/go-jose/v3"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/handler/oauth2"
 	"github.com/ory/fosite/handler/pkce"
@@ -21,6 +22,7 @@ var (
 	_ oauth2.TokenRevocationStorage = (*Store)(nil)
 	_ pkce.PKCERequestStorage       = (*Store)(nil)
 	_ fosite.Client                 = (*OAuthClient)(nil)
+	_ fosite.OpenIDConnectClient    = (*OAuthClient)(nil)
 )
 
 const (
@@ -28,6 +30,15 @@ const (
 	ClientKindCIMD = "cimd"
 	// ClientKindDCR marks a client created by Dynamic Client Registration.
 	ClientKindDCR = "dcr"
+
+	// AuthMethodNone is the token endpoint auth method of a public client.
+	AuthMethodNone = "none"
+	// AuthMethodPrivateKeyJWT authenticates a client with a signed client_assertion (RFC 7523).
+	AuthMethodPrivateKeyJWT = "private_key_jwt"
+	// maxAssertionLifetime caps how far ahead an assertion's exp may sit: the
+	// replay row lives until exp, so an unbounded exp would pin it forever.
+	// Real assertions live a few minutes.
+	maxAssertionLifetime = time.Hour
 
 	// mcpScope is the only scope this server grants.
 	mcpScope = "contacts"
@@ -62,13 +73,24 @@ const (
 // in a token-request form never reach disk.
 var storedFormKeys = []string{"redirect_uri", "code_challenge", "code_challenge_method", "scope", "resource"}
 
-// OAuthClient is an MCP client allowed to use this authorization server. All
-// clients are public: they authenticate with PKCE, never with a secret.
+// OAuthClient is an MCP client allowed to use this authorization server. A
+// client is public (PKCE only) unless its metadata document declares
+// private_key_jwt, in which case it also signs a client_assertion.
 type OAuthClient struct {
 	ID, Kind, Name string
 	RedirectURIs   []string
 	// ExpiresAt is when cached metadata must be refreshed; zero when it never expires.
 	ExpiresAt time.Time
+
+	// AuthMethod is the token endpoint auth method; empty reads as AuthMethodNone.
+	AuthMethod string
+	// SigningAlg is the only algorithm accepted for the client's assertions;
+	// set only with AuthMethodPrivateKeyJWT.
+	SigningAlg string
+	// JWKS holds the client's inline public keys; nullable, and exclusive with JWKSURI.
+	JWKS *jose.JSONWebKeySet
+	// JWKSURI locates the client's public keys; empty when JWKS is set.
+	JWKSURI string
 }
 
 // GetID implements fosite.Client.
@@ -93,16 +115,47 @@ func (c *OAuthClient) GetResponseTypes() fosite.Arguments {
 // GetScopes implements fosite.Client.
 func (c *OAuthClient) GetScopes() fosite.Arguments { return fosite.Arguments{mcpScope} }
 
-// IsPublic implements fosite.Client.
-func (c *OAuthClient) IsPublic() bool { return true }
+// IsPublic implements fosite.Client. Only a private_key_jwt client is
+// authenticated at the token endpoint.
+func (c *OAuthClient) IsPublic() bool { return c.AuthMethod != AuthMethodPrivateKeyJWT }
 
 // GetAudience implements fosite.Client; audience is not restricted per client.
 func (c *OAuthClient) GetAudience() fosite.Arguments { return nil }
 
-// clientMetadata is the JSON stored in oauth_clients.metadata.
+// GetRequestURIs implements fosite.OpenIDConnectClient; request objects are not supported.
+func (c *OAuthClient) GetRequestURIs() []string { return nil }
+
+// GetJSONWebKeys implements fosite.OpenIDConnectClient.
+func (c *OAuthClient) GetJSONWebKeys() *jose.JSONWebKeySet { return c.JWKS }
+
+// GetJSONWebKeysURI implements fosite.OpenIDConnectClient.
+func (c *OAuthClient) GetJSONWebKeysURI() string { return c.JWKSURI }
+
+// GetRequestObjectSigningAlgorithm implements fosite.OpenIDConnectClient; request objects are not supported.
+func (c *OAuthClient) GetRequestObjectSigningAlgorithm() string { return "" }
+
+// GetTokenEndpointAuthMethod implements fosite.OpenIDConnectClient.
+func (c *OAuthClient) GetTokenEndpointAuthMethod() string {
+	if c.AuthMethod == "" {
+		return AuthMethodNone
+	}
+
+	return c.AuthMethod
+}
+
+// GetTokenEndpointAuthSigningAlgorithm implements fosite.OpenIDConnectClient.
+func (c *OAuthClient) GetTokenEndpointAuthSigningAlgorithm() string { return c.SigningAlg }
+
+// clientMetadata is the JSON stored in oauth_clients.metadata. The auth fields
+// are omitted for public clients, so rows written before private_key_jwt
+// support read back as public.
 type clientMetadata struct {
-	Name         string   `json:"name"`
-	RedirectURIs []string `json:"redirect_uris"`
+	Name         string              `json:"name"`
+	RedirectURIs []string            `json:"redirect_uris"`
+	AuthMethod   string              `json:"auth_method,omitempty"`
+	SigningAlg   string              `json:"signing_alg,omitempty"`
+	JWKS         *jose.JSONWebKeySet `json:"jwks,omitempty"`
+	JWKSURI      string              `json:"jwks_uri,omitempty"`
 }
 
 // SaveClient inserts or replaces a client. CIMD rows also record the fetch time.
@@ -115,7 +168,16 @@ func (s *Store) SaveClient(ctx context.Context, c *OAuthClient) error {
 		return fmt.Errorf("store: save client: unknown kind %q", c.Kind)
 	}
 
-	meta, err := json.Marshal(clientMetadata{Name: c.Name, RedirectURIs: c.RedirectURIs})
+	if c.AuthMethod != "" && c.AuthMethod != AuthMethodNone && c.AuthMethod != AuthMethodPrivateKeyJWT {
+		return fmt.Errorf("store: save client: unknown auth method %q", c.AuthMethod)
+	}
+
+	m := clientMetadata{Name: c.Name, RedirectURIs: c.RedirectURIs}
+	if c.AuthMethod == AuthMethodPrivateKeyJWT {
+		m.AuthMethod, m.SigningAlg, m.JWKS, m.JWKSURI = c.AuthMethod, c.SigningAlg, c.JWKS, c.JWKSURI
+	}
+
+	meta, err := json.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("store: save client: %w", err)
 	}
@@ -161,7 +223,10 @@ func (s *Store) ClientByID(ctx context.Context, id string) (*OAuthClient, error)
 		return nil, fmt.Errorf("store: client by id: decode metadata: %w", err)
 	}
 
-	c := &OAuthClient{ID: id, Kind: kind, Name: m.Name, RedirectURIs: m.RedirectURIs}
+	c := &OAuthClient{
+		ID: id, Kind: kind, Name: m.Name, RedirectURIs: m.RedirectURIs,
+		AuthMethod: m.AuthMethod, SigningAlg: m.SigningAlg, JWKS: m.JWKS, JWKSURI: m.JWKSURI,
+	}
 	if expiresAt.Valid {
 		c.ExpiresAt = time.Unix(expiresAt.Int64, 0)
 	}
@@ -193,12 +258,60 @@ func (s *Store) GetClient(ctx context.Context, id string) (fosite.Client, error)
 	return c, nil
 }
 
-// ClientAssertionJWTValid implements fosite.ClientManager. No client
-// authenticates with a JWT assertion, so there is no JTI to track.
-func (s *Store) ClientAssertionJWTValid(context.Context, string) error { return nil }
+// ClientAssertionJWTValid implements fosite.ClientManager. It returns
+// fosite.ErrJTIKnown while a row for jti is live: a row expiring exactly now
+// still counts, because the assertion's own exp check is inclusive.
+func (s *Store) ClientAssertionJWTValid(ctx context.Context, jti string) error {
+	var expiresAt int64
 
-// SetClientAssertionJWT implements fosite.ClientManager; see ClientAssertionJWTValid.
-func (s *Store) SetClientAssertionJWT(context.Context, string, time.Time) error { return nil }
+	err := s.db.QueryRowContext(ctx,
+		`SELECT expires_at FROM oauth_client_assertions WHERE jti = ?`, jti).Scan(&expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("store: check client assertion: %w", err)
+	}
+
+	if expiresAt >= s.now().Unix() {
+		return fosite.ErrJTIKnown
+	}
+
+	return nil
+}
+
+// SetClientAssertionJWT implements fosite.ClientManager. The insert is the
+// atomic claim: of concurrent uses of one jti exactly one inserts, the rest
+// get fosite.ErrJTIKnown. An expired row is replaced, so a jti may recur after
+// its assertion died. An exp beyond maxAssertionLifetime is refused so a
+// signed assertion cannot pin a row indefinitely.
+func (s *Store) SetClientAssertionJWT(ctx context.Context, jti string, exp time.Time) error {
+	now := s.now()
+	if exp.After(now.Add(maxAssertionLifetime)) {
+		return fosite.ErrInvalidClient.WithHint("The client_assertion expires too far in the future.")
+	}
+
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO oauth_client_assertions (jti, expires_at) VALUES (?, ?)
+		ON CONFLICT (jti) DO UPDATE SET expires_at = excluded.expires_at
+		WHERE oauth_client_assertions.expires_at < ?`,
+		jti, exp.Unix(), now.Unix())
+	if err != nil {
+		return fmt.Errorf("store: record client assertion: %w", err)
+	}
+
+	n, err := rowsAffected(res, "record client assertion")
+	if err != nil {
+		return err
+	}
+
+	if n == 0 {
+		return fosite.ErrJTIKnown
+	}
+
+	return nil
+}
 
 // PurgeUnusedClients deletes clients last used before usedBefore, and clients
 // never used at all and created before neverUsedBefore, keeping any client
@@ -674,6 +787,19 @@ func (s *Store) DeleteExpired(ctx context.Context, now time.Time) (int, error) {
 	}
 
 	n, err = rowsAffected(res, "delete expired pending_authorizations")
+	if err != nil {
+		return total, err
+	}
+
+	total += n
+
+	// bearer:disable go_gosec_sql_concat_sqli
+	res, err = s.db.ExecContext(ctx, `DELETE FROM oauth_client_assertions WHERE expires_at < ?`, now.Unix())
+	if err != nil {
+		return total, fmt.Errorf("store: delete expired oauth_client_assertions: %w", err)
+	}
+
+	n, err = rowsAffected(res, "delete expired oauth_client_assertions")
 	if err != nil {
 		return total, err
 	}

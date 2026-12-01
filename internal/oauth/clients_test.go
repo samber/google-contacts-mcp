@@ -3,6 +3,7 @@ package oauth
 import (
 	"bytes"
 	"context"
+	"crypto/elliptic"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -618,4 +619,26 @@ func TestGetClient_CIMDStalenessCapped(t *testing.T) {
 	if _, err := r.GetClient(ctx, id); err == nil {
 		t.Fatal("stale copy served past the cap")
 	}
+}
+
+// DCR serves public clients only: a private_key_jwt registration is refused
+// even when its keys are valid. Such clients come through a CIMD document.
+func TestRegister_RejectsPrivateKeyJWT(t *testing.T) {
+	t.Parallel()
+
+	key := newECKey(t, elliptic.P256())
+
+	body, err := json.Marshal(map[string]any{
+		"redirect_uris":                   []string{"https://app.example.com/cb"},
+		"token_endpoint_auth_method":      store.AuthMethodPrivateKeyJWT,
+		"token_endpoint_auth_signing_alg": algES256,
+		"jwks":                            jwksJSON(t, pubKey(&key.PublicKey, "k1", algES256)),
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	st := openStore(t)
+	r := NewClientResolver(st, NewCIMDFetcher(CIMDOptions{}))
+	assertRegisterError(t, postRegister(t, r, string(body)), "invalid_client_metadata")
 }

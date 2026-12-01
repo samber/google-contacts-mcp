@@ -16,9 +16,9 @@
 - `internal/google`: Google OAuth exchange, per-user token source, People API client.
 - `internal/jobs`: per-minute flush of batched `last_seen_at` (`TouchUser` only writes memory; `Store.Close` flushes too), hourly expired-row cleanup, daily 180-day inactive-user purge (guarded against reconnects), purge of clients unused 180 days or never used after 24 h.
 - `internal/limits`: per-user read/write token buckets, per-user write lock.
-- `internal/oauth`: authorization server: metadata, CIMD, DCR, consent, Google callback, token, revoke.
+- `internal/oauth`: authorization server: metadata, CIMD, DCR, consent, Google callback, token, revoke. `jwks.go` holds key-set validation and the SSRF-guarded `jwks_uri` fetcher for `private_key_jwt` clients.
 - `internal/obs`: Prometheus metrics, per-call tool logging.
-- `internal/store`: SQLite store, embedded migrations, fosite storage, users and encrypted Google tokens.
+- `internal/store`: SQLite store, embedded migrations, fosite storage (including the single-use `jti` table for client assertions), users and encrypted Google tokens.
 - `internal/tools`: MCP server, its `instructions` for client models, and twelve contact tools. `list_contacts` `group` filter scans `connections.list` pages (no Google group filter exists) behind its own `g1.` page token.
 - `internal/web`: HTTP mux (MCP, OAuth), `GET /` redirect to `--site-url`, `GET /.well-known/openai-apps-challenge` (only with `--openai-apps-challenge`), metrics basic auth. Renders no page.
 - `plugin/openai/`: ChatGPT/Codex plugin package (`.agent-plugin/plugin.json`, `.mcp.json`, icon); `make plugin-openai` zips it into `dist/`. Submission steps for it and for the Claude connector: `docs/directory-submission.md`.
@@ -51,6 +51,7 @@ Other `make` targets: `build`, `coverage` (writes `cover.out`, `cover.html`), `b
 
 - **CIMD**: Client ID Metadata Document. `client_id` is `https://` URL; server fetches JSON (SSRF guard, 5 s, 64 KiB, cached up to 24 h, served stale max 7 days, dropped on 404/410/400).
 - **DCR**: Dynamic Client Registration (RFC 7591), `POST /oauth/register`, public clients only, `--enable-dcr`.
+- **`private_key_jwt`**: confidential client authentication (RFC 7523). A CIMD document declaring it names `jwks` or `jwks_uri` and one of RS256, PS256, ES256. The client signs a `client_assertion` with `aud` `<base-url>/oauth/token` at `/oauth/token` and `/oauth/revoke`; each `jti` works once. Public clients (`none`, every DCR client) stay PKCE-only and are refused if they send an assertion.
 - **PKCE**: Proof Key for Code Exchange. S256 only, toward clients and toward Google.
 - **RFC 9207 `iss`**: issuer parameter added to every authorization response.
 - **RFC 8707 `resource`**: must equal `<base-url>/mcp`; tokens get that audience.

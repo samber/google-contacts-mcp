@@ -26,6 +26,7 @@ type asMetadata struct {
 	GrantTypesSupported                        []string `json:"grant_types_supported"`
 	CodeChallengeMethodsSupported              []string `json:"code_challenge_methods_supported"`
 	TokenEndpointAuthMethodsSupported          []string `json:"token_endpoint_auth_methods_supported"`
+	TokenEndpointAuthSigningAlgValues          []string `json:"token_endpoint_auth_signing_alg_values_supported"`
 	RevocationEndpointAuthMethodsSupported     []string `json:"revocation_endpoint_auth_methods_supported"`
 	ClientIDMetadataDocumentSupported          bool     `json:"client_id_metadata_document_supported"`
 	AuthorizationResponseIssParameterSupported bool     `json:"authorization_response_iss_parameter_supported"`
@@ -44,10 +45,11 @@ func (s *Server) asMetadata() asMetadata {
 		ResponseTypesSupported:            supportedResponseTypes,
 		GrantTypesSupported:               supportedGrantTypes,
 		CodeChallengeMethodsSupported:     []string{pkceMethodS256},
-		TokenEndpointAuthMethodsSupported: []string{authMethodNone},
+		TokenEndpointAuthMethodsSupported: []string{authMethodNone, authMethodPrivateKeyJWT},
+		TokenEndpointAuthSigningAlgValues: AllowedSigningAlgs(),
 		ScopesSupported:                   []string{MCPScope},
 		// RFC 8414 defaults this to client_secret_basic, which public clients lack.
-		RevocationEndpointAuthMethodsSupported:     []string{authMethodNone},
+		RevocationEndpointAuthMethodsSupported:     []string{authMethodNone, authMethodPrivateKeyJWT},
 		ClientIDMetadataDocumentSupported:          true,
 		AuthorizationResponseIssParameterSupported: true,
 	}
