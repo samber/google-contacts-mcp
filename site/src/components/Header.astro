@@ -4,7 +4,10 @@ import { fetchStarCount, formatStarCount } from '../data/github';
 import { DONATE_URL, REPO_URL } from '../data/site';
 
 // Privacy and terms live in the footer only; the header keeps the brand and GitHub.
-const stars = await fetchStarCount();
+// A small count reads as weak social proof, so the badge stays hidden until the repository has more stars than this.
+const MIN_STARS_SHOWN = 100;
+const fetchedStars = await fetchStarCount();
+const stars = fetchedStars !== null && fetchedStars > MIN_STARS_SHOWN ? fetchedStars : null;
 const starLabel = stars === null ? null : formatStarCount(stars);
 ---
 
@@ -15,12 +18,16 @@ const starLabel = stars === null ? null : formatStarCount(stars);
       <span>Google Contacts MCP</span>
     </a>
     <nav aria-label="Main">
-      <a class="support" href={DONATE_URL}>
-        <span aria-hidden="true">☕</span>
-        Support this free service
+      <a class="button support" href={DONATE_URL}>
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="currentColor">
+          <path
+            d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
+          ></path>
+        </svg>
+        <span>Support this free service</span>
       </a>
       <a
-        class="github"
+        class="button github"
         href={REPO_URL}
         aria-label={stars === null ? 'Source code on GitHub' : `Source code on GitHub, ${stars} stars`}
       >
@@ -80,49 +87,75 @@ const starLabel = stars === null ? null : formatStarCount(stars);
     font-weight: 600;
   }
 
-  .github {
-    color: var(--ink);
+  /* Both header buttons share size, radius and hover motion: the button lifts and its icon grows. */
+  .button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.25rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
     box-shadow: var(--shadow);
-    display: inline-flex;
-    align-items: center;
+    text-decoration: none;
+    transition:
+      transform 0.15s ease,
+      box-shadow 0.15s ease,
+      border-color 0.15s ease;
+  }
+
+  .button:hover {
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-lg);
+  }
+
+  .button:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  .button svg {
+    flex: none;
+    transition: transform 0.2s ease;
+  }
+
+  .button:hover svg {
+    transform: scale(1.18);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .button,
+    .button svg {
+      transition: none;
+    }
+
+    .button:hover,
+    .button:hover svg {
+      transform: none;
+    }
+  }
+
+  .github {
     gap: 0.45rem;
-    min-height: 2.25rem;
     padding: 0 0.75rem;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-sm);
     background: var(--card);
-    text-decoration: none;
-    transition: border-color 0.15s ease;
+    color: var(--ink);
   }
 
-  .github:hover {
-    border-color: var(--ink);
-  }
-
-  /* Solid mint pill: the one filled control in the header, so the donation ask is visible but secondary to the brand. */
+  /* Solid coral, filled so the donation ask stands out on the white page and the gradient ribbon.
+     #d92d56 is --g3 darkened so white text reaches about 4.9:1. */
   .support {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    min-height: 2.25rem;
-    padding: 0 0.85rem;
-    border-radius: var(--radius-sm);
-    background: var(--mint);
-    color: var(--on-mint);
-    text-decoration: none;
-    transition: filter 0.15s ease;
-  }
-
-  .support:hover {
-    filter: brightness(0.95);
+    gap: 0.5rem;
+    padding: 0 1rem 0 0.8rem;
+    background: #d92d56;
+    color: #fff;
   }
 
   .stars {
     margin-left: 0.15rem;
     padding: 0.05rem 0.45rem;
     border-radius: var(--radius-sm);
-    background: var(--mint);
-    color: var(--on-mint);
+    /* GitHub's own star yellow, fixed in both themes; navy text on it is 8:1. */
+    background: #e3b341;
+    color: #0d253f;
     font-variant-numeric: tabular-nums;
   }
 </style>
