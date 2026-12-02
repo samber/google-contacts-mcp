@@ -29,6 +29,11 @@ const (
 	rowAccess = "access"
 	// errCodeInvalidGrant is the RFC 6749 error of a code or refresh token refused.
 	errCodeInvalidGrant = "invalid_grant"
+	// errCodeInvalidRequest is the RFC 6749 error of a malformed token request.
+	errCodeInvalidRequest = "invalid_request"
+	// refreshTokenPrefix starts every refresh token fosite issues; the
+	// HMAC key and signature parts follow it.
+	refreshTokenPrefix = "ory_rt_"
 	// verifierUnavailable is the fixed text a verifier failure of the server answers.
 	verifierUnavailable = "token verification is temporarily unavailable"
 )
@@ -396,7 +401,7 @@ func TestToken_UnverifiableGrantIsInvalidGrant(t *testing.T) {
 
 	// An HMAC-SHA512/256 token is "<key>.<signature>", both base64url; the
 	// store finds a token by its signature alone.
-	_, signature, _ := strings.Cut(strings.TrimPrefix(refresh, "ory_rt_"), ".")
+	_, signature, _ := strings.Cut(strings.TrimPrefix(refresh, refreshTokenPrefix), ".")
 	forgedKey := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("f", mcpauth.MinSecretBytes)))
 
 	for name, garbage := range map[string]string{
@@ -423,7 +428,7 @@ func TestToken_UnparsableFormRefused(t *testing.T) {
 
 	env := newFlowEnv(t, finishAs("user-1"))
 
-	env.post(t, tokenPath, url.Values{}).wantError(t, http.StatusBadRequest, "invalid_request")
+	env.post(t, tokenPath, url.Values{}).wantError(t, http.StatusBadRequest, errCodeInvalidRequest)
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, env.srv.URL+tokenPath,
 		strings.NewReader("grant_type=refresh_token&refresh_token="+marker+"&resource=%zz"))
@@ -432,10 +437,10 @@ func TestToken_UnparsableFormRefused(t *testing.T) {
 	}
 
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	doTokenRequest(t, req).wantError(t, http.StatusBadRequest, "invalid_request")
+	doTokenRequest(t, req).wantError(t, http.StatusBadRequest, errCodeInvalidRequest)
 
 	wantRecord(t, env.logs, slog.LevelInfo, func(r conformance.LogRecord) bool {
-		return strings.Contains(r.Message, "token request refused") && r.Attrs["error"] == "invalid_request"
+		return strings.Contains(r.Message, "token request refused") && r.Attrs["error"] == errCodeInvalidRequest
 	})
 
 	for _, r := range env.logs.Records() {
@@ -533,7 +538,7 @@ func TestRevoke_RequiresFormBody(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 
 	a := doTokenRequest(t, req)
-	a.wantError(t, http.StatusBadRequest, "invalid_request")
+	a.wantError(t, http.StatusBadRequest, errCodeInvalidRequest)
 
 	if got := a.header.Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", got)

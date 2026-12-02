@@ -33,6 +33,10 @@ const (
 	documentTTL = time.Hour
 	// refusalMemory is how long a definitive refusal of a document is remembered.
 	refusalMemory = time.Minute
+	// insideRefusalMemory (59 s) is a use the remembered refusal still
+	// answers; pastRefusalMemory (61 s) is one that fetches again.
+	insideRefusalMemory = refusalMemory - time.Second
+	pastRefusalMemory   = refusalMemory + time.Second
 	// testRedirect is the redirect URI every test document declares.
 	testRedirect = "http://127.0.0.1/callback"
 	// fieldAuthMethod, fieldJWKS, fieldClientID and fieldRedirectURIs are
@@ -328,7 +332,7 @@ func TestClients_RefusalRememberedForAMinute(t *testing.T) {
 			env.refused(t, id)
 
 			env.publish(t, "/client.json", nil)
-			env.clock.advance(refusalMemory - time.Second)
+			env.clock.advance(insideRefusalMemory)
 			env.refused(t, id)
 
 			if n := env.host.Hits("/client.json"); n != 1 {
@@ -345,7 +349,7 @@ func TestClients_RefusalRememberedForAMinute(t *testing.T) {
 				t.Errorf("no debug record notes the remembered refusal: %+v", env.logs.Records())
 			}
 
-			env.clock.advance(2 * time.Second)
+			env.clock.advance(pastRefusalMemory - insideRefusalMemory)
 
 			if got := env.resolve(t, id); got.ID != id {
 				t.Fatalf("client after the minute = %+v", got)

@@ -58,6 +58,10 @@ const (
 	// refusalMemory is how long a definitive refusal of a client document
 	// is remembered: within it, a use answers the refusal unfetched.
 	refusalMemory = time.Minute
+	// insideRefusalMemory (59 s) is a use the remembered refusal still
+	// answers; pastRefusalMemory (61 s) is one that fetches again.
+	insideRefusalMemory = refusalMemory - time.Second
+	pastRefusalMemory   = refusalMemory + time.Second
 	// documentPath is where a case publishes its client document.
 	documentPath = "/client.json"
 	// unknownToken is a value no server issued.

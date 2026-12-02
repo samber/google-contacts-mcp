@@ -292,7 +292,7 @@ func caseCIMDRefusalRemembered(t *testing.T, f Factory) {
 	hits := env.host.Hits(documentPath)
 
 	env.publish(t, documentPath, nil)
-	env.clock.advance(refusalMemory - time.Second)
+	env.clock.advance(insideRefusalMemory)
 	wantInvalidClient(t, env.token(t, id, nil), "")
 
 	if n := env.host.Hits(documentPath) - hits; n != 0 {
@@ -303,7 +303,7 @@ func caseCIMDRefusalRemembered(t *testing.T, f Factory) {
 		t.Fatalf("refused documents counted %d times, want 1", n)
 	}
 
-	env.clock.advance(2 * time.Second)
+	env.clock.advance(pastRefusalMemory - insideRefusalMemory)
 	wantAuthenticated(t, env.token(t, id, nil))
 
 	outage := newDocumentEnv(t, f)
