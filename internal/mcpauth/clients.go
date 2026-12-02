@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ory/fosite"
@@ -16,6 +17,75 @@ import (
 // still served when its host cannot be reached: a week rides out an outage
 // without trusting a dead client forever.
 const maxDocumentStaleness = 7 * 24 * time.Hour
+
+const (
+	// refusedDocumentTTL is how long a definitive refusal of a CIMD document
+	// is remembered: a client retrying a refused id gets the same answer
+	// without a fetch, and a fixed document works again within a minute.
+	refusedDocumentTTL = time.Minute
+	// maxRefusedDocuments bounds the refusals remembered: client ids come
+	// from unauthenticated requests.
+	maxRefusedDocuments = 4096
+)
+
+// refusedDocuments remembers definitive refusals of CIMD documents, in
+// memory only: a restart forgets them. The zero value is ready to use.
+type refusedDocuments struct {
+	mu      sync.Mutex
+	entries map[string]refusedDocument
+}
+
+// refusedDocument is one remembered refusal: the fetch error, and when it
+// stops answering for the document.
+type refusedDocument struct {
+	err     error
+	expires time.Time
+}
+
+// remember keeps err as id's refusal until now + refusedDocumentTTL. A full
+// memory first drops its expired refusals; if it is still full, it keeps
+// nothing, and id's next use fetches as if nothing were remembered.
+func (m *refusedDocuments) remember(id string, err error, now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.entries == nil {
+		m.entries = map[string]refusedDocument{}
+	}
+
+	if _, known := m.entries[id]; !known && len(m.entries) >= maxRefusedDocuments {
+		for k, e := range m.entries {
+			if !now.Before(e.expires) {
+				delete(m.entries, k)
+			}
+		}
+
+		if len(m.entries) >= maxRefusedDocuments {
+			return
+		}
+	}
+
+	m.entries[id] = refusedDocument{err: err, expires: now.Add(refusedDocumentTTL)}
+}
+
+// lookup returns id's remembered refusal while it lasts, else nil.
+func (m *refusedDocuments) lookup(id string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	e, ok := m.entries[id]
+	if !ok {
+		return nil
+	}
+
+	if !now.Before(e.expires) {
+		delete(m.entries, id)
+
+		return nil
+	}
+
+	return e.err
+}
 
 // Operations a clientStoreError names; fixed texts, safe to log.
 const (
@@ -53,6 +123,7 @@ type ClientResolver struct {
 	metrics Metrics
 	now     func() time.Time
 	flight  singleflight.Group
+	refused refusedDocuments
 }
 
 func newClientResolver(st *Store, docs *cimdFetcher, log *slog.Logger, m Metrics, now func() time.Time) *ClientResolver {
@@ -100,6 +171,15 @@ func (r *ClientResolver) cimdClient(ctx context.Context, id string) (fosite.Clie
 		cached = nil
 	case r.now().Before(cached.ExpiresAt):
 		return cached, nil
+	}
+
+	// A refusal remembered from a recent fetch answers again, unfetched and
+	// uncounted: a client retrying a refused id costs no fetch budget.
+	if refusal := r.refused.lookup(id, r.now()); refusal != nil {
+		r.log.DebugContext(ctx, "mcpauth: client metadata refusal remembered, not refetched",
+			slog.String("client_id", id), slog.String("reason", fetchErrorClass(refusal)))
+
+		return nil, fmt.Errorf("mcpauth: client metadata refused: %w", refusal)
 	}
 
 	// Concurrent lookups of one client share a single fetch. The shared fetch
@@ -153,9 +233,11 @@ func (r *ClientResolver) noteAuthMethodChange(ctx context.Context, cached, fetch
 
 // afterFetchFailure decides what a failed fetch yields. A final answer from
 // the client's host, or a host that now resolves to a forbidden address
-// (refusedByOwner), drops the cached document and fails the lookup. A passing
-// failure (outage, timeout, spent budget) serves the cached document up to
-// maxDocumentStaleness past its expiry, so connected users keep working. Logs carry the error class only above debug: the error text can
+// (refusedByOwner), drops the cached document and fails the lookup; the
+// refusal is remembered for refusedDocumentTTL. A passing failure (outage,
+// timeout, spent budget) is never remembered: it serves the cached document
+// up to maxDocumentStaleness past its expiry, so connected users keep
+// working. Logs carry the error class only above debug: the error text can
 // quote the document.
 func (r *ClientResolver) afterFetchFailure(ctx context.Context, id string, cached *Client, err error) (fosite.Client, error) {
 	class := fetchErrorClass(err)
@@ -163,6 +245,7 @@ func (r *ClientResolver) afterFetchFailure(ctx context.Context, id string, cache
 		slog.String("client_id", id), slog.Any("error", err))
 
 	if refusedByOwner(err) {
+		r.refused.remember(id, err, r.now())
 		r.dropRefused(ctx, id, cached, class)
 
 		return nil, fmt.Errorf("mcpauth: client metadata refused: %w", err)

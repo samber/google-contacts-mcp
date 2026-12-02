@@ -10,7 +10,9 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +31,8 @@ const (
 	testDSN = "?_pragma=foreign_keys(1)&_pragma=journal_mode(DELETE)&_pragma=busy_timeout(5000)&_txlock=immediate"
 	// documentTTL is how long a document without Cache-Control is cached.
 	documentTTL = time.Hour
+	// refusalMemory is how long a definitive refusal of a document is remembered.
+	refusalMemory = time.Minute
 	// testRedirect is the redirect URI every test document declares.
 	testRedirect = "http://127.0.0.1/callback"
 	// fieldAuthMethod, fieldJWKS, fieldClientID and fieldRedirectURIs are
@@ -236,8 +240,9 @@ func countTokens(t *testing.T, db *sql.DB, clientID string) int {
 
 // TestClients_RefusedDocumentDropsOnlyTheCache checks, inside the store, what
 // the conformance case CIMD/RefusedDocumentFailsClosedThenRecovers shows from
-// outside: a refused document drops the cached row only, every lookup
-// refetches while it stays refused, and the client's tokens are kept.
+// outside: a refused document drops the cached row only, a lookup past the
+// minute the refusal is remembered refetches while it stays refused, and the
+// client's tokens are kept.
 func TestClients_RefusedDocumentDropsOnlyTheCache(t *testing.T) {
 	t.Parallel()
 
@@ -266,7 +271,9 @@ func TestClients_RefusedDocumentDropsOnlyTheCache(t *testing.T) {
 		t.Fatal("the refused document is still cached")
 	}
 
-	// Every lookup refetches while the document stays refused.
+	// The refusal answers again within its minute, then a lookup refetches.
+	env.refused(t, id)
+	env.clock.advance(refusalMemory)
 	env.refused(t, id)
 
 	if n := env.host.Hits("/client.json"); n != 3 {
@@ -278,6 +285,7 @@ func TestClients_RefusedDocumentDropsOnlyTheCache(t *testing.T) {
 	}
 
 	env.publish(t, "/client.json", nil)
+	env.clock.advance(refusalMemory)
 
 	if got := env.resolve(t, id); got.ID != id {
 		t.Fatalf("recovered client = %+v", got)
@@ -285,6 +293,92 @@ func TestClients_RefusedDocumentDropsOnlyTheCache(t *testing.T) {
 
 	if n := countTokens(t, env.db, id); n != 1 {
 		t.Fatalf("client holds %d tokens, want its token kept through the refusal", n)
+	}
+}
+
+// TestClients_RefusalRememberedForAMinute pins the memory of a refused
+// document: for a minute every use answers the same refusal without a fetch
+// or a second count, even once the document is fixed; then the next use
+// fetches again.
+func TestClients_RefusalRememberedForAMinute(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		// reason is the class the refusal is counted under.
+		reason string
+		refuse func(t *testing.T, env *resolverEnv) string
+	}{
+		"invalid document": {"invalid_metadata", func(t *testing.T, env *resolverEnv) string {
+			t.Helper()
+
+			return env.publish(t, "/client.json", map[string]any{fieldRedirectURIs: []string{}})
+		}},
+		"404": {"status_404", func(t *testing.T, env *resolverEnv) string {
+			t.Helper()
+			env.host.SetStatus("/client.json", http.StatusNotFound)
+
+			return env.host.URL("/client.json")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			env := newResolverEnv(t, true)
+			id := tc.refuse(t, env)
+			env.refused(t, id)
+
+			env.publish(t, "/client.json", nil)
+			env.clock.advance(refusalMemory - time.Second)
+			env.refused(t, id)
+
+			if n := env.host.Hits("/client.json"); n != 1 {
+				t.Fatalf("document fetched %d times within the minute, want 1", n)
+			}
+
+			if n := env.metrics.Count(conformance.MetricDocumentRefused, tc.reason); n != 1 {
+				t.Fatalf("refusals counted %d times, want 1", n)
+			}
+
+			if !slices.ContainsFunc(env.logs.Records(), func(r conformance.LogRecord) bool {
+				return r.Level == slog.LevelDebug && strings.Contains(r.Message, "refusal remembered")
+			}) {
+				t.Errorf("no debug record notes the remembered refusal: %+v", env.logs.Records())
+			}
+
+			env.clock.advance(2 * time.Second)
+
+			if got := env.resolve(t, id); got.ID != id {
+				t.Fatalf("client after the minute = %+v", got)
+			}
+
+			if n := env.host.Hits("/client.json"); n != 2 {
+				t.Fatalf("document fetched %d times, want 2", n)
+			}
+		})
+	}
+}
+
+// TestClients_TransientFailureNotRemembered pins that an outage is never
+// remembered: each use fetches again, and the document works once it is back.
+func TestClients_TransientFailureNotRemembered(t *testing.T) {
+	t.Parallel()
+
+	env := newResolverEnv(t, true)
+	id := env.host.URL("/client.json")
+
+	for i, status := range []int{http.StatusServiceUnavailable, http.StatusInternalServerError, http.StatusTooManyRequests} {
+		env.host.SetStatus("/client.json", status)
+		env.refused(t, id)
+
+		if n := env.host.Hits("/client.json"); n != i+1 {
+			t.Fatalf("after a %d: document fetched %d times, want %d", status, n, i+1)
+		}
+	}
+
+	env.publish(t, "/client.json", nil)
+
+	if got := env.resolve(t, id); got.ID != id {
+		t.Fatalf("client after the outage = %+v", got)
 	}
 }
 

@@ -55,6 +55,9 @@ const (
 	concurrentRefreshes = 8
 	// pastDocumentCache is beyond the longest a client document is cached (24 h).
 	pastDocumentCache = 25 * time.Hour
+	// refusalMemory is how long a definitive refusal of a client document
+	// is remembered: within it, a use answers the refusal unfetched.
+	refusalMemory = time.Minute
 	// documentPath is where a case publishes its client document.
 	documentPath = "/client.json"
 	// unknownToken is a value no server issued.
@@ -634,7 +637,8 @@ func caseRevokeAssertionChecked(t *testing.T, f Factory) {
 // signed-in client. Once the cached copy expires, its tokens stop working
 // without being revoked or reported invalid: /mcp, refresh and revoke answer
 // a server error, never a 401 that would make the client drop them. Once the
-// document is valid again, the same tokens work. A refused document of a
+// document is valid again and the minute its refusal is remembered has
+// passed, the same tokens work. A refused document of a
 // client that holds no token is an unknown client: 401 invalid_client.
 func caseCIMDRefusedDocumentFailsClosedThenRecovers(t *testing.T, f Factory) {
 	t.Helper()
@@ -684,7 +688,9 @@ func caseCIMDRefusedDocumentFailsClosedThenRecovers(t *testing.T, f Factory) {
 	host.Set("/stranger.json", refused)
 	wantInvalidClient(t, postToken(t, srv, codeForm(stranger), nil), "")
 
+	// The refusal is remembered for a minute; the fixed document is read past it.
 	host.Set(documentPath, valid)
+	clock.advance(refusalMemory)
 	wantMCPAccepted(t, srv, pair.access)
 	wantMCPAccepted(t, srv, wantTokenPair(t, c.refresh(t, pair.refresh)).access)
 }

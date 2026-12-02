@@ -2,9 +2,12 @@ package mcpauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -244,5 +247,83 @@ func TestCIMD_ForbiddenAddressDropsCachedCopy(t *testing.T) {
 
 	if n := th.hits.Load(); n != 1 {
 		t.Fatalf("host saw %d requests, want 1", n)
+	}
+}
+
+// TestRefusedDocuments_RemembersDefinitiveRefusalsOnly pins which fetch
+// failures the resolver remembers: the host's final answers and a forbidden
+// address, never a passing failure.
+func TestRefusedDocuments_RemembersDefinitiveRefusalsOnly(t *testing.T) {
+	t.Parallel()
+
+	clock := newMutableClock()
+	r := newClientResolver(nil, nil, slog.New(slog.DiscardHandler), noopMetrics{}, clock.now)
+
+	tests := []struct {
+		name       string
+		err        error
+		remembered bool
+	}{
+		{"404", &fetchStatusError{status: http.StatusNotFound}, true},
+		{"410", &fetchStatusError{status: http.StatusGone}, true},
+		{"400", &fetchStatusError{status: http.StatusBadRequest}, true},
+		{"invalid document", &documentError{class: docClassInvalidMetadata, err: errors.New("no redirect URI")}, true},
+		{"invalid keys", &documentError{class: docClassInvalidKeys, err: errInlineKeySetTooLarge}, true},
+		{"forbidden address", fmt.Errorf("dial: %w", errForbiddenAddress), true},
+		{"503", &fetchStatusError{status: http.StatusServiceUnavailable}, false},
+		{"500", &fetchStatusError{status: http.StatusInternalServerError}, false},
+		{"429", &fetchStatusError{status: http.StatusTooManyRequests}, false},
+		{"spent budget", errFetchBudgetSpent, false},
+		{"timeout", fmt.Errorf("fetch: %w", context.DeadlineExceeded), false},
+		{"network", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, false},
+	}
+
+	for i, tt := range tests {
+		id := "https://client.example.com/" + strconv.Itoa(i) + ".json"
+
+		if _, err := r.afterFetchFailure(t.Context(), id, nil, tt.err); err == nil {
+			t.Fatalf("%s: lookup succeeded", tt.name)
+		}
+
+		if got := r.refused.lookup(id, clock.now()) != nil; got != tt.remembered {
+			t.Errorf("%s: remembered = %v, want %v", tt.name, got, tt.remembered)
+		}
+	}
+}
+
+// TestRefusedDocuments_Bounded pins the cap: a full memory drops its expired
+// refusals to make room, and keeps nothing new while none has expired.
+func TestRefusedDocuments_Bounded(t *testing.T) {
+	t.Parallel()
+
+	var m refusedDocuments
+
+	refusal := &fetchStatusError{status: http.StatusNotFound}
+	id := func(i int) string { return "https://client.example.com/" + strconv.Itoa(i) + ".json" }
+	extra := id(maxRefusedDocuments)
+
+	for i := range maxRefusedDocuments {
+		m.remember(id(i), refusal, testNow)
+	}
+
+	m.remember(extra, refusal, testNow)
+
+	if m.lookup(extra, testNow) != nil {
+		t.Fatal("a refusal was remembered past the cap")
+	}
+
+	if m.lookup(id(0), testNow) == nil {
+		t.Fatal("a remembered refusal was dropped before it expired")
+	}
+
+	later := testNow.Add(refusedDocumentTTL)
+	m.remember(extra, refusal, later)
+
+	if m.lookup(extra, later) == nil {
+		t.Fatal("a refusal was not remembered once the expired ones made room")
+	}
+
+	if n := len(m.entries); n != 1 {
+		t.Fatalf("memory holds %d refusals, want only the new one", n)
 	}
 }

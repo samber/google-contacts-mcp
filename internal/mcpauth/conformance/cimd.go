@@ -267,13 +267,59 @@ func caseCIMDStaleOnOutageOnly(t *testing.T, f Factory) {
 		withdrawn.clock.advance(pastDocumentCache)
 		withdrawn.wantRefusedDocument(t, wid, "status_"+strconv.Itoa(status))
 
-		// The cached copy is gone: an outage now has nothing to fall back on.
+		// The cached copy is gone: past the minute the refusal is
+		// remembered, an outage has nothing to fall back on.
 		withdrawn.host.SetStatus(documentPath, http.StatusServiceUnavailable)
+		withdrawn.clock.advance(refusalMemory)
 		wantInvalidClient(t, withdrawn.token(t, wid, nil), "")
 
 		withdrawn.publish(t, documentPath, nil)
 		wantAuthenticated(t, withdrawn.token(t, wid, nil))
 	}
+}
+
+// caseCIMDRefusalRemembered refuses a client document, then fixes it: for a
+// minute every use answers the same refusal without fetching the document
+// or counting the refusal again; past that minute the next use reads the
+// fixed document. An outage is never remembered: each use fetches again.
+func caseCIMDRefusalRemembered(t *testing.T, f Factory) {
+	t.Helper()
+
+	env := newDocumentEnv(t, f)
+	id := env.publish(t, documentPath, map[string]any{fieldRedirectURIs: []string{}})
+	env.wantRefusedDocument(t, id, reasonInvalidMetadata)
+
+	hits := env.host.Hits(documentPath)
+
+	env.publish(t, documentPath, nil)
+	env.clock.advance(refusalMemory - time.Second)
+	wantInvalidClient(t, env.token(t, id, nil), "")
+
+	if n := env.host.Hits(documentPath) - hits; n != 0 {
+		t.Fatalf("document fetched %d times within the minute, want 0", n)
+	}
+
+	if n := env.metrics.Count(MetricDocumentRefused, reasonInvalidMetadata); n != 1 {
+		t.Fatalf("refused documents counted %d times, want 1", n)
+	}
+
+	env.clock.advance(2 * time.Second)
+	wantAuthenticated(t, env.token(t, id, nil))
+
+	outage := newDocumentEnv(t, f)
+	oid := outage.host.URL(documentPath)
+	outage.host.SetStatus(documentPath, http.StatusServiceUnavailable)
+
+	for range 2 {
+		wantInvalidClient(t, outage.token(t, oid, nil), "")
+	}
+
+	if n := outage.host.Hits(documentPath); n != 2 {
+		t.Fatalf("document fetched %d times during the outage, want 2", n)
+	}
+
+	outage.publish(t, documentPath, nil)
+	wantAuthenticated(t, outage.token(t, oid, nil))
 }
 
 // caseFetchLoopbackRefusedWithoutTestFlag refuses a client document on a

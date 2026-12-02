@@ -16,6 +16,7 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](https://gi
 - Client keys: RSA 2048-4096, EC P-256, at most 20, `kid` at most 256 bytes; certificate fields (`x5c`, `x5u`, `x5t`, `x5t#S256`) are dropped. An inline set (DCR or CIMD `jwks`) is at most 8 KiB once normalized.
 - Client assertions: at most 8 KiB, `sub` equal to `client_id`, `iat` and `nbf` not in the future, `exp` at most 1 h ahead, `aud` the token endpoint URL or the issuer (exact), each `jti` once per client; checked before fosite. A public client sending an assertion or a secret is refused.
 - Fetches (CIMD, `jwks_uri`): SSRF guard, bounded size and time, cached, stale only on outage.
+- A definitive refusal of a CIMD document (404, 410, 400, an invalid document, a forbidden address) is remembered in memory for 1 minute, at most 4096 of them: a use within it answers the same refusal without a fetch or a second count. Outages are never remembered.
 - Refresh tokens rotate on every use. A refresh token presented again within 30 s of its first rotation gets a new pair, and the rest of its family is revoked; later, or once revoked, a reuse revokes the family.
 - Logs carry error classes only above `debug`.
 - Metadata lists revocation signing algorithms whenever `private_key_jwt` is listed.

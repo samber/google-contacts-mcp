@@ -112,6 +112,7 @@ func Run(t *testing.T, f Factory) {
 	t.Run("CIMD/AuthMethodFromSupportedList", func(t *testing.T) { caseCIMDAuthMethodFromSupportedList(t, f) })
 	t.Run("CIMD/SigningAlgOptional", func(t *testing.T) { caseCIMDSigningAlgOptional(t, f) })
 	t.Run("CIMD/StaleOnOutageOnly", func(t *testing.T) { caseCIMDStaleOnOutageOnly(t, f) })
+	t.Run("CIMD/RefusalRememberedOneMinute", func(t *testing.T) { caseCIMDRefusalRemembered(t, f) })
 	t.Run("Keys/WeakRSARefused", func(t *testing.T) { caseKeysWeakRSARefused(t, f) })
 	t.Run("Keys/RSAOver4096Refused", func(t *testing.T) { caseKeysRSAOver4096Refused(t, f) })
 	t.Run("Keys/NonP256Refused", func(t *testing.T) { caseKeysNonP256Refused(t, f) })
