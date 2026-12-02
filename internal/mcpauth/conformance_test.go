@@ -23,7 +23,7 @@ func testApp(t *testing.T, up mcpauth.Upstream, opts mcpauth.Config) *httptest.S
 	opts.Issuer = srv.URL
 	opts.Resource = srv.URL + "/mcp"
 
-	as, err := mcpauth.New(opts, mcpauth.OpenStore(nil, opts.Now), up)
+	as, err := mcpauth.New(opts, mcpauth.OpenStore(openTestDB(t), opts.Now), up)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

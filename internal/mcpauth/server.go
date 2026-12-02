@@ -24,24 +24,16 @@ type Server struct {
 	st  *Store
 	up  Upstream
 	log *slog.Logger
+	// clients resolves CIMD and registered clients.
+	clients *ClientResolver
+	// keys fetches the key sets named by clients' jwks_uri.
+	keys *jwksFetcher
 }
 
 // New validates cfg and builds the server.
 func New(cfg Config, st *Store, up Upstream) (*Server, error) {
-	if err := validateIssuer(cfg.Issuer); err != nil {
+	if err := validateConfig(&cfg); err != nil {
 		return nil, err
-	}
-
-	if cfg.Scope == "" {
-		return nil, errors.New("mcpauth: scope is required")
-	}
-
-	if len(cfg.Secret) < MinSecretBytes {
-		return nil, fmt.Errorf("mcpauth: secret must be at least %d bytes", MinSecretBytes)
-	}
-
-	if cfg.InsecureAllowLoopbackFetch && !testing.Testing() {
-		return nil, errors.New("mcpauth: InsecureAllowLoopbackFetch is for tests only")
 	}
 
 	if st == nil || up == nil {
@@ -64,7 +56,43 @@ func New(cfg Config, st *Store, up Upstream) (*Server, error) {
 		cfg.Now = time.Now
 	}
 
-	return &Server{cfg: cfg, st: st, up: up, log: cfg.Logger}, nil
+	st.SetScope(cfg.Scope)
+
+	// Documents and key sets get a guard each, so each has its own fetch budget.
+	guard := guardOptions{allowLoopback: cfg.InsecureAllowLoopbackFetch, rootCAs: cfg.InsecureFetchRootCAs}
+	docs := newCIMDFetcher(newGuardedClient(guard, cfg.Now), cfg.Now)
+
+	return &Server{
+		cfg: cfg, st: st, up: up, log: cfg.Logger,
+		clients: newClientResolver(st, docs, cfg.Logger, cfg.Metrics, cfg.Now),
+		keys:    newJWKSFetcher(newGuardedClient(guard, cfg.Now), cfg.Logger, cfg.Metrics, cfg.Now),
+	}, nil
+}
+
+// validateConfig refuses a config New cannot serve, and the test hooks
+// outside a test binary.
+func validateConfig(cfg *Config) error {
+	if err := validateIssuer(cfg.Issuer); err != nil {
+		return err
+	}
+
+	if cfg.Scope == "" {
+		return errors.New("mcpauth: scope is required")
+	}
+
+	if len(cfg.Secret) < MinSecretBytes {
+		return fmt.Errorf("mcpauth: secret must be at least %d bytes", MinSecretBytes)
+	}
+
+	if cfg.InsecureAllowLoopbackFetch && !testing.Testing() {
+		return errors.New("mcpauth: InsecureAllowLoopbackFetch is for tests only")
+	}
+
+	if cfg.InsecureFetchRootCAs != nil && !testing.Testing() {
+		return errors.New("mcpauth: InsecureFetchRootCAs is for tests only")
+	}
+
+	return nil
 }
 
 // validateIssuer accepts https, or http on a loopback host.
@@ -94,6 +122,9 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.Handle(pathResourceMetadata, prm)
 	mux.Handle(pathResourceMetadata+pathMCP, prm)
 }
+
+// Clients returns the resolver fosite looks clients up with.
+func (s *Server) Clients() *ClientResolver { return s.clients }
 
 // ResourceMetadataURL is the RFC 9728 URL that 401 answers on the resource point to.
 func (s *Server) ResourceMetadataURL() string {

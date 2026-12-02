@@ -1,6 +1,7 @@
 package mcpauth
 
 import (
+	"crypto/x509"
 	"log/slog"
 	"time"
 )
@@ -32,6 +33,10 @@ type Config struct {
 	// InsecureAllowLoopbackFetch lets the CIMD and key-set fetchers reach loopback
 	// hosts. It exists for tests only: New refuses it outside a test binary.
 	InsecureAllowLoopbackFetch bool
+	// InsecureFetchRootCAs replaces the system roots the CIMD and key-set
+	// fetchers trust, so a test can serve documents over TLS from a local
+	// host. It exists for tests only: New refuses it outside a test binary.
+	InsecureFetchRootCAs *x509.CertPool
 }
 
 // Branding carries the product identity shown on the consent and error pages.
