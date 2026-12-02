@@ -15,9 +15,9 @@
 - `internal/contacts`: contact model, People API mapping, enrich/merge rules, typed errors.
 - `internal/crypto`: rotatable AES-256-GCM keyring (`keyid:base64`).
 - `internal/google`: Google OAuth exchange, per-user token source, People API client.
-- `internal/mcpauth`: shared OAuth authorization server package, canonical copy. Copied byte-identical (import prefix aside) into trakt-mcp and car-mcp. `SOURCE` records the tree hash; `TestTreeMatchesSource` fails on a local edit.
 - `internal/jobs`: per-minute flush of batched `last_seen_at` (`TouchUser` only writes memory; `Store.Close` flushes too), hourly expired-row cleanup, daily 180-day inactive-user purge (guarded against reconnects), purge of clients unused 180 days or never used after 24 h.
 - `internal/limits`: per-user read/write token buckets, per-user write lock.
+- `internal/mcpauth`: shared OAuth authorization server package, canonical copy. Copied byte-identical (import prefix aside) into trakt-mcp and car-mcp. `SOURCE` records the tree hash; `TestTreeMatchesSource` fails on a local edit.
 - `internal/oauth`: authorization server: metadata, CIMD, DCR, consent, Google callback, token, revoke. `jwks.go` holds key-set validation and the SSRF-guarded `jwks_uri` fetcher for `private_key_jwt` clients. `checkAuthorizeShape` (`flow.go`) refuses a repeated or oversized authorization parameter before anything is stored.
 - `internal/obs`: Prometheus metrics, per-call tool logging.
 - `internal/store`: SQLite store, embedded migrations, fosite storage (including the single-use `jti` table for client assertions), users and encrypted Google tokens. `Open` refuses, before migrating, a database recording a migration this binary does not embed (`ErrUnknownMigration`); such a file is never deleted.
@@ -52,8 +52,14 @@ Other `make` targets: `build`, `coverage` (writes `cover.out`, `cover.html`), `b
 ## Shared package rule
 
 - Edit `internal/mcpauth` only in this repository: the other copies are overwritten on every sync.
-- After an edit: commit it, run `make mcpauth-source`, commit `SOURCE`, then run `scripts/sync-mcpauth.sh <target-module-root> <target-import-prefix>` for each target.
-- The script refuses uncommitted changes or a stale `SOURCE`, replaces the target directory wholesale and rewrites the import prefix.
+- After an edit:
+  1. Run `make mcpauth-source`.
+  2. Run the gates.
+  3. Commit the edit and `SOURCE` together.
+  4. Run `scripts/sync-mcpauth.sh <target-module-root> <target-import-prefix>` for each target.
+- `SOURCE` holds `commit` and `tree`. Only `tree` is checked. In GC, `commit` is the base the edit sits on (informational, outside the hash); copies get GC's HEAD at sync time.
+- Hidden files (`.DS_Store`) are neither hashed nor copied.
+- The script refuses: a target that is GC or lies inside it, a prefix not ending in `/internal/mcpauth`, a target `go.mod` whose module differs from the prefix, uncommitted changes, a stale `SOURCE`. It then replaces the target directory wholesale and rewrites the import prefix.
 
 ## Domain jargon
 

@@ -8,10 +8,11 @@ plugin-openai:
 	rm -f dist/google-contacts-openai-plugin.zip
 	cd plugin/openai && zip -r -X ../../dist/google-contacts-openai-plugin.zip . -x '.DS_Store'
 
-# Rewrites internal/mcpauth/SOURCE from the current tree. Canonical copy only; run it
-# before scripts/sync-mcpauth.sh.
+# Rewrites internal/mcpauth/SOURCE from the current tree. Canonical copy only; run it after
+# every edit of the package and commit SOURCE with the edit, before scripts/sync-mcpauth.sh.
+# The recorded commit is the base the edit sits on: informational, outside the tree hash.
 mcpauth-source:
-	go run ./scripts/mcpauthsource -prefix $(shell go list -m)/internal/mcpauth -commit $(shell git rev-parse HEAD)
+	go run ./scripts/mcpauthsource -prefix "$$(go list -m)/internal/mcpauth" -commit "$$(git rev-parse HEAD)"
 
 test:
 	go test -race -v ./...

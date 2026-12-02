@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"strings"
 )
 
 const (
@@ -15,20 +16,32 @@ const (
 	// normalizedPrefix replaces the module-specific import prefix so that every copy of the
 	// package hashes identically.
 	normalizedPrefix = "MCPAUTH_PREFIX"
+	// hiddenPrefix marks files and directories (.DS_Store, editor folders) that are local
+	// artefacts: they are neither hashed nor copied by the sync script.
+	hiddenPrefix = "."
 )
 
-// TreeHash returns the hex SHA-256 of every file below root (SOURCE excluded), visited in
-// slash-path order. importPrefix, this copy's import path for the package, is replaced by a
+// TreeHash returns the hex SHA-256 of every file below root (SOURCE and hidden entries
+// excluded), visited in fs.WalkDir order: lexical within each directory, depth first, so the
+// order is deterministic and identical in every copy. importPrefix, this copy's import path for the package, is replaced by a
 // fixed token so copies that differ only by that prefix share one hash. Paths and contents
 // are length-prefixed so bytes cannot move between files without changing the hash.
 func TreeHash(root fs.FS, importPrefix string) (string, error) {
 	h := sha256.New()
 	prefix := []byte(importPrefix)
 	token := []byte(normalizedPrefix)
-	// fs.WalkDir visits entries in lexical order, which is slash-path order within a directory.
+
 	err := fs.WalkDir(root, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+
+		if path != "." && strings.HasPrefix(d.Name(), hiddenPrefix) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+
+			return nil
 		}
 
 		if d.IsDir() || path == treeSourceFile {

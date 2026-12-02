@@ -122,6 +122,21 @@ func TestTreeHash(t *testing.T) {
 			t.Fatalf("hash depends on the import prefix")
 		}
 	})
+	t.Run("hidden files and directories are ignored", func(t *testing.T) {
+		t.Parallel()
+
+		other := fstest.MapFS{
+			fixtureMain:        base[fixtureMain],
+			fixtureSub:         base[fixtureSub],
+			".DS_Store":        {Data: []byte("finder")},
+			"sub/.DS_Store":    {Data: []byte("finder")},
+			".idea/workspace":  {Data: []byte("ide")},
+			"sub/.hidden/file": {Data: []byte("x")},
+		}
+		if got := hash(other, prefix); got != want {
+			t.Fatalf("hash depends on hidden files")
+		}
+	})
 	t.Run("content change is detected", func(t *testing.T) {
 		t.Parallel()
 
