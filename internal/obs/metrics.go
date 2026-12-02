@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/samber/google-contacts-mcp/internal/mcpauth"
 )
 
 const (
@@ -23,18 +25,23 @@ const (
 	labelMethod = "method"
 	labelCode   = "code"
 	labelKind   = "kind"
+	labelResult = "result"
+	labelReason = "reason"
 )
 
 // Metrics records tool calls, Google API calls, rate-limit rejections and
-// OAuth grants. Every method is a no-op on a nil *Metrics, so metrics stay
-// optional for callers.
+// the authorization server's outcomes (Auth). Every method is a no-op on a
+// nil *Metrics, so metrics stay optional for callers.
 type Metrics struct {
-	toolCalls      *prometheus.CounterVec
-	toolDuration   *prometheus.HistogramVec
-	googleCalls    *prometheus.CounterVec
-	googleDuration *prometheus.HistogramVec
-	rateLimited    *prometheus.CounterVec
-	grants         *prometheus.CounterVec
+	toolCalls        *prometheus.CounterVec
+	toolDuration     *prometheus.HistogramVec
+	googleCalls      *prometheus.CounterVec
+	googleDuration   *prometheus.HistogramVec
+	rateLimited      *prometheus.CounterVec
+	grants           prometheus.Counter
+	clientAuth       *prometheus.CounterVec
+	keySetFetches    *prometheus.CounterVec
+	documentsRefused *prometheus.CounterVec
 }
 
 // NewMetrics creates the metrics and registers them on reg. It panics when a
@@ -71,13 +78,29 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name:      "rate_limited_total",
 			Help:      "Tool calls refused by a rate limit, by kind (read, write, google).",
 		}, []string{labelKind}),
-		grants: prometheus.NewCounterVec(prometheus.CounterOpts{
+		grants: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "oauth_grants_total",
-			Help:      "Access tokens issued to MCP clients, by grant type.",
-		}, []string{labelKind}),
+			Help:      "Access tokens issued to MCP clients, by code exchange or refresh.",
+		}),
+		clientAuth: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "oauth_client_auth_total",
+			Help:      "Client authentications at the token and revocation endpoints, by result.",
+		}, []string{labelResult}),
+		keySetFetches: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "oauth_key_set_fetches_total",
+			Help:      "Fetches of private_key_jwt clients' key sets (jwks_uri), by result.",
+		}, []string{labelResult}),
+		documentsRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "oauth_documents_refused_total",
+			Help:      "Client ID Metadata Documents refused, by reason.",
+		}, []string{labelReason}),
 	}
-	reg.MustRegister(m.toolCalls, m.toolDuration, m.googleCalls, m.googleDuration, m.rateLimited, m.grants)
+	reg.MustRegister(m.toolCalls, m.toolDuration, m.googleCalls, m.googleDuration, m.rateLimited,
+		m.grants, m.clientAuth, m.keySetFetches, m.documentsRefused)
 
 	return m
 }
@@ -111,13 +134,50 @@ func (m *Metrics) RateLimited(kind string) {
 	m.rateLimited.WithLabelValues(kind).Inc()
 }
 
-// Grant records one access token issued with the given grant type.
-func (m *Metrics) Grant(kind string) {
-	if m == nil {
+// Auth returns the recorder the shared authorization server reports to,
+// mapped onto these metrics. On a nil *Metrics it records nothing.
+func (m *Metrics) Auth() mcpauth.Metrics { return authMetrics{m: m} }
+
+// authMetrics is the mcpauth.Metrics view of Metrics. The label values are
+// the package's own fixed sets, listed in docs/self-hosting.md.
+type authMetrics struct{ m *Metrics }
+
+var _ mcpauth.Metrics = authMetrics{}
+
+// ClientAuth implements mcpauth.Metrics.
+func (a authMetrics) ClientAuth(result string) {
+	if a.m == nil {
 		return
 	}
 
-	m.grants.WithLabelValues(kind).Inc()
+	a.m.clientAuth.WithLabelValues(result).Inc()
+}
+
+// KeySetFetch implements mcpauth.Metrics.
+func (a authMetrics) KeySetFetch(result string) {
+	if a.m == nil {
+		return
+	}
+
+	a.m.keySetFetches.WithLabelValues(result).Inc()
+}
+
+// DocumentRefused implements mcpauth.Metrics.
+func (a authMetrics) DocumentRefused(reason string) {
+	if a.m == nil {
+		return
+	}
+
+	a.m.documentsRefused.WithLabelValues(reason).Inc()
+}
+
+// Grant implements mcpauth.Metrics.
+func (a authMetrics) Grant() {
+	if a.m == nil {
+		return
+	}
+
+	a.m.grants.Inc()
 }
 
 // GoogleHook returns the People API call hook: it counts the call and

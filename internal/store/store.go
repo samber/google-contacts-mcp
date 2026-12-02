@@ -1,5 +1,7 @@
-// Package store persists users, encrypted Google tokens and OAuth state in a
-// single SQLite file.
+// Package store persists users and their encrypted Google tokens in a single
+// SQLite file, which also holds the tables of the shared authorization server
+// (internal/mcpauth): its migrations run from here, and user deletion removes
+// its rows in the same transaction.
 package store
 
 import (
@@ -21,6 +23,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/samber/google-contacts-mcp/internal/crypto"
+	"github.com/samber/google-contacts-mcp/internal/mcpauth"
 )
 
 const (
@@ -53,6 +56,9 @@ const (
 	migrationsDir = "migrations"
 	// migrationExt filters embedded migration files.
 	migrationExt = ".sql"
+	// authMigrationGlob matches the versions mcpauth.Migrate records: the
+	// package's file names under its mcpauth/ namespace.
+	authMigrationGlob = "mcpauth/*" + migrationExt
 )
 
 //go:embed migrations/*.sql
@@ -74,6 +80,9 @@ var (
 type Store struct {
 	db *sql.DB
 	kr *crypto.Keyring
+	// auth is the shared authorization server's store on db; user deletion
+	// removes its rows inside its own transaction.
+	auth *mcpauth.Store
 	// now is replaced in tests.
 	now func() time.Time
 
@@ -105,7 +114,7 @@ func Open(ctx context.Context, path string, kr *crypto.Keyring) (*Store, error) 
 
 	db.SetMaxOpenConns(maxOpenConns)
 
-	s := &Store{db: db, kr: kr, now: time.Now, pendingTouches: make(map[string]time.Time)}
+	s := &Store{db: db, kr: kr, auth: mcpauth.OpenStore(db, nil), now: time.Now, pendingTouches: make(map[string]time.Time)}
 	if err := s.init(ctx, path); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
@@ -125,6 +134,14 @@ func (s *Store) init(ctx context.Context, path string) error {
 	return s.migrate(ctx, path)
 }
 
+// AuthStore returns the shared authorization server's store on this database,
+// reading now as its clock (nil selects time.Now). Its calls share the
+// database's single connection: never make one while holding a transaction of
+// this store, except DeleteUserRows, which takes that transaction.
+func (s *Store) AuthStore(now func() time.Time) *mcpauth.Store {
+	return mcpauth.OpenStore(s.db, now)
+}
+
 // Close writes the pending last_seen_at updates, then closes the database.
 // A failed flush does not prevent the close; both errors are returned.
 func (s *Store) Close() error {
@@ -134,17 +151,24 @@ func (s *Store) Close() error {
 	return errors.Join(s.FlushTouches(ctx), s.db.Close())
 }
 
-// migrate applies every embedded migration not yet listed in
-// schema_migrations, in filename order, each in its own transaction. A
-// database recording a migration this binary does not embed fails with
-// ErrUnknownMigration before any migration runs, so its file is left as it was.
+// migrate applies the shared authorization server's migrations, then every
+// embedded app migration not yet listed in schema_migrations, in filename
+// order, each in its own transaction. The package's run first: app migration
+// 003 copies clients into its tables. A database recording a migration of
+// either set that this binary does not embed fails with ErrUnknownMigration
+// before any migration runs, so its file is left as it was.
 func (s *Store) migrate(ctx context.Context, path string) error {
 	names, err := embeddedMigrations()
 	if err != nil {
 		return err
 	}
 
-	if err := s.checkSchemaVersions(ctx, path, names); err != nil {
+	authNames, err := fs.Glob(mcpauth.Migrations(), authMigrationGlob)
+	if err != nil {
+		return fmt.Errorf("store: list auth migrations: %w", err)
+	}
+
+	if err := s.checkSchemaVersions(ctx, path, slices.Concat(names, authNames)); err != nil {
 		return err
 	}
 
@@ -153,6 +177,10 @@ func (s *Store) migrate(ctx context.Context, path string) error {
 		applied_at INTEGER NOT NULL
 	) STRICT`); err != nil {
 		return fmt.Errorf("store: create schema_migrations: %w", err)
+	}
+
+	if err := mcpauth.Migrate(ctx, s.db); err != nil {
+		return fmt.Errorf("store: %w", err)
 	}
 
 	for _, name := range names {
@@ -183,10 +211,10 @@ func embeddedMigrations() ([]string, error) {
 	return names, nil
 }
 
-// checkSchemaVersions refuses a database recording a migration the binary
-// does not embed (ErrUnknownMigration). It reads only, and runs before any
-// write; a new file (no schema_migrations table) passes.
-func (s *Store) checkSchemaVersions(ctx context.Context, path string, embedded []string) error {
+// checkSchemaVersions refuses a database recording a migration that is not in
+// known, the versions this binary embeds (ErrUnknownMigration). It reads only,
+// and runs before any write; a new file (no schema_migrations table) passes.
+func (s *Store) checkSchemaVersions(ctx context.Context, path string, known []string) error {
 	var tables int
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`).Scan(&tables); err != nil {
@@ -203,7 +231,7 @@ func (s *Store) checkSchemaVersions(ctx context.Context, path string, embedded [
 	}
 
 	for _, v := range applied {
-		if !slices.Contains(embedded, v) {
+		if !slices.Contains(known, v) {
 			return fmt.Errorf("%w: database %s records migration %s, which this binary does not have; "+
 				"run the build that wrote it or restore a backup made with this one", ErrUnknownMigration, path, v)
 		}

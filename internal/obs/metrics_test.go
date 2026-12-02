@@ -17,7 +17,12 @@ func exercise(m *Metrics) {
 	m.ToolCall("search_contacts", "ok", 30*time.Millisecond)
 	m.GoogleCall("search", 200, 20*time.Millisecond)
 	m.RateLimited("write")
-	m.Grant("authorization_code")
+
+	auth := m.Auth()
+	auth.Grant()
+	auth.ClientAuth("document_unusable")
+	auth.KeySetFetch("stale")
+	auth.DocumentRefused("status_404")
 }
 
 func TestMetrics_NoUserLabels(t *testing.T) {
@@ -35,7 +40,9 @@ func TestMetrics_NoUserLabels(t *testing.T) {
 		t.Fatal("no metric gathered")
 	}
 
-	allowed := map[string]bool{"tool": true, "status": true, "method": true, "code": true, "kind": true}
+	allowed := map[string]bool{
+		"tool": true, "status": true, "method": true, "code": true, "kind": true, "result": true, "reason": true,
+	}
 
 	for _, f := range families {
 		if !strings.HasPrefix(f.GetName(), metricPrefix) {
@@ -81,8 +88,20 @@ func TestMetrics_Values(t *testing.T) {
 		t.Errorf("rate limited = %v, want 1", got)
 	}
 
-	if got := testutil.ToFloat64(m.grants.WithLabelValues("authorization_code")); got != 1 {
+	if got := testutil.ToFloat64(m.grants); got != 1 {
 		t.Errorf("grants = %v, want 1", got)
+	}
+
+	if got := testutil.ToFloat64(m.clientAuth.WithLabelValues("document_unusable")); got != 1 {
+		t.Errorf("client auth document_unusable = %v, want 1", got)
+	}
+
+	if got := testutil.ToFloat64(m.keySetFetches.WithLabelValues("stale")); got != 1 {
+		t.Errorf("key set fetches stale = %v, want 1", got)
+	}
+
+	if got := testutil.ToFloat64(m.documentsRefused.WithLabelValues("status_404")); got != 1 {
+		t.Errorf("documents refused status_404 = %v, want 1", got)
 	}
 }
 

@@ -55,6 +55,8 @@ On Team and Enterprise plans, an owner may have to add the connector first.
 
 Available plans change often: check OpenAI's documentation before you start.
 
+**One reconnect after the shared authorization upgrade.** The release that moves sign-in to the shared authorization package (`internal/mcpauth`) signs every assistant out once. When your assistant asks, connect again: approve the consent page, then Google's. The connector stays as it is: nothing to remove or re-add.
+
 ### 2. Scheduled sync from e-mail signatures
 
 This setup keeps your address book current without effort: every week, Claude reads the e-mails you received, extracts each sender's signature, and enriches or creates the matching contact. It never overwrites or deletes anything.

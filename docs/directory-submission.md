@@ -18,15 +18,15 @@ The Google OAuth client's authorized redirect URI is `https://mcp.google-contact
 
 ## What the repository already provides
 
-| Requirement                                                                                  | Where                                                                                                                          |
-| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Remote HTTPS Streamable HTTP endpoint                                                        | `POST /mcp`                                                                                                                    |
-| OAuth 2.1 with PKCE, DCR and CIMD; client auth `none`, or `private_key_jwt` for CIMD clients | `internal/oauth`                                                                                                               |
-| `title` on every tool                                                                        | `internal/tools/handlers.go`                                                                                                   |
-| `readOnlyHint`, `destructiveHint`, `openWorldHint`                                           | `internal/tools/handlers.go`, pinned by `TestToolAnnotations`                                                                  |
-| Privacy policy, terms, support contact                                                       | `site/src/pages/privacy.astro`, `terms.astro`, `OPERATOR_EMAIL`; the package's `supportURL` is the GitHub issues page          |
-| OpenAI domain verification                                                                   | `--openai-apps-challenge`, served at `/.well-known/openai-apps-challenge`                                                      |
-| OpenAI plugin package                                                                        | `plugin/openai/`, built by `make plugin-openai`, pinned by `TestOpenAIPluginPackage` and `TestOpenAIPluginIconMatchesSiteIcon` |
+| Requirement                                                                | Where                                                                                                                          |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Remote HTTPS Streamable HTTP endpoint                                      | `POST /mcp`                                                                                                                    |
+| OAuth 2.1 with PKCE, DCR and CIMD; client auth `none` or `private_key_jwt` | `internal/mcpauth` (shared package, see its README), Google sign-in in `internal/googleauth`                                   |
+| `title` on every tool                                                      | `internal/tools/handlers.go`                                                                                                   |
+| `readOnlyHint`, `destructiveHint`, `openWorldHint`                         | `internal/tools/handlers.go`, pinned by `TestToolAnnotations`                                                                  |
+| Privacy policy, terms, support contact                                     | `site/src/pages/privacy.astro`, `terms.astro`, `OPERATOR_EMAIL`; the package's `supportURL` is the GitHub issues page          |
+| OpenAI domain verification                                                 | `--openai-apps-challenge`, served at `/.well-known/openai-apps-challenge`                                                      |
+| OpenAI plugin package                                                      | `plugin/openai/`, built by `make plugin-openai`, pinned by `TestOpenAIPluginPackage` and `TestOpenAIPluginIconMatchesSiteIcon` |
 
 Four of the twelve tools only read (`readOnlyHint: true`). The eight others write (`readOnlyHint: false`); two of them, `delete_contact` and `delete_contact_group`, are destructive (`destructiveHint: true`). Every tool acts on the caller's own Google Contacts only (`openWorldHint: false`).
 
