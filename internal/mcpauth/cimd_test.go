@@ -1,6 +1,7 @@
 package mcpauth
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -173,20 +174,26 @@ func TestCIMDFetch_SizeCap(t *testing.T) {
 	}
 }
 
-// TestCIMD_ForbiddenAddressServesCachedCopy pins that a document host turning
-// into a forbidden address is a passing failure for CIMD: unlike a refused
-// document, it keeps the cached copy (key sets drop theirs instead).
-func TestCIMD_ForbiddenAddressServesCachedCopy(t *testing.T) {
+// TestCIMD_ForbiddenAddressDropsCachedCopy pins that a document host turning
+// into a forbidden address fails closed: a rebinding or takeover signal, not
+// an outage, so the cached copy goes and the lookup fails.
+func TestCIMD_ForbiddenAddressDropsCachedCopy(t *testing.T) {
 	t.Parallel()
+
+	// docMarker sits only in the cached document.
+	const docMarker = "cached-document-marker-51c2"
 
 	st, _, clock := openTestStore(t)
 	th := newTestHost(t, nil)
 	id := th.srv.URL + "/client.json"
-	th.set(writeBody(mediaTypeJSON, `{"client_id":"`+id+`","redirect_uris":["https://a.example.com/cb"]}`))
+	th.set(writeBody(mediaTypeJSON, `{"client_id":"`+id+`","client_name":"`+docMarker+`","redirect_uris":["https://a.example.com/cb"]}`))
+
+	var logs bytes.Buffer
 
 	guard := th.guard(clock.now)
 	metrics := newCountingMetrics()
-	r := newClientResolver(st, newCIMDFetcher(guard, clock.now), slog.New(slog.DiscardHandler), metrics, clock.now)
+	log := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	r := newClientResolver(st, newCIMDFetcher(guard, clock.now), log, metrics, clock.now)
 
 	if _, err := r.GetClient(t.Context(), id); err != nil {
 		t.Fatalf("first lookup: %v", err)
@@ -195,12 +202,25 @@ func TestCIMD_ForbiddenAddressServesCachedCopy(t *testing.T) {
 	guard.allowAddr = isPublicAddr
 	clock.t = clock.t.Add(defaultCacheTTL)
 
-	if _, err := r.GetClient(t.Context(), id); err != nil {
-		t.Fatalf("lookup with a forbidden host: %v, want the cached copy", err)
+	if c, err := r.GetClient(t.Context(), id); err == nil {
+		t.Fatalf("lookup with a forbidden host = %+v, want an error", c)
 	}
 
-	if n := metrics.count("document_refused/" + fetchClassForbiddenAddress); n != 0 {
-		t.Fatalf("forbidden address counted as a refused document %d times", n)
+	if _, err := st.ClientByID(t.Context(), id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ClientByID: err = %v, want the cached copy dropped", err)
+	}
+
+	if n := metrics.count("document_refused/" + fetchClassForbiddenAddress); n != 1 {
+		t.Fatalf("forbidden address counted %d times as a refused document, want 1", n)
+	}
+
+	out := logs.String()
+	if strings.Contains(out, docMarker) {
+		t.Fatalf("a record at info or above quotes the document: %s", out)
+	}
+
+	if !strings.Contains(out, `"client_id":"`+id+`"`) || !strings.Contains(out, `"reason":"`+fetchClassForbiddenAddress+`"`) {
+		t.Fatalf("no record names the client and the class: %s", out)
 	}
 
 	if n := th.hits.Load(); n != 1 {

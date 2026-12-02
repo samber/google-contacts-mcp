@@ -265,18 +265,20 @@ func readJSONBody(resp *http.Response, maxBytes int64, mediaTypes ...string) ([]
 	return body, nil
 }
 
-// refusedByOwner reports a failure that is the owner's final word on its
-// document, so a cached copy must go: a 404, 410 or 400, or a 200 whose
-// content is refused. Every other failure (outage, timeout, spent budget, a
-// host that now resolves to a forbidden address) is passing.
+// refusedByOwner reports a failure that drops a cached document or key set:
+// a 404, 410 or 400, a 200 whose content is refused, or a host that now
+// resolves to a forbidden address (a rebinding or takeover signal, not an
+// outage). Every other failure (outage, timeout, spent budget) is passing.
 func refusedByOwner(err error) bool {
 	if _, ok := errors.AsType[*documentError](err); ok {
 		return true
 	}
 
-	se, ok := errors.AsType[*fetchStatusError](err)
+	if se, ok := errors.AsType[*fetchStatusError](err); ok {
+		return se.definitive()
+	}
 
-	return ok && se.definitive()
+	return errors.Is(err, errForbiddenAddress)
 }
 
 // fetchErrorClass names a fetch failure without quoting it: its text can

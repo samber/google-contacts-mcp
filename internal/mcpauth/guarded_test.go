@@ -300,14 +300,13 @@ func TestFetchErrorClass(t *testing.T) {
 		}
 	}
 
-	forbidden := fmt.Errorf("x: %w", errForbiddenAddress)
-	if refusedByOwner(forbidden) {
-		t.Error("a forbidden address counts as a refused document")
+	// A host that turns private is a rebinding or takeover signal, not an outage.
+	if !refusedByOwner(fmt.Errorf("x: %w", errForbiddenAddress)) {
+		t.Error("a forbidden address does not drop the cached copy")
 	}
 
-	if !dropsKeySet(forbidden) || !dropsKeySet(&fetchStatusError{status: http.StatusNotFound}) ||
-		dropsKeySet(&fetchStatusError{status: http.StatusBadGateway}) {
-		t.Error("dropsKeySet must drop on a forbidden address and a final answer only")
+	if refusedByOwner(&fetchStatusError{status: http.StatusBadGateway}) {
+		t.Error("an outage drops the cached copy")
 	}
 }
 

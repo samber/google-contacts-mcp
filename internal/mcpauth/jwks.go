@@ -332,23 +332,16 @@ func (f *jwksFetcher) refresh(ctx context.Context, location string) (*jose.JSONW
 	return set, nil
 }
 
-// dropsKeySet reports a failure that drops a cached key set: a final answer
-// from its host (refusedByOwner), or a host that now resolves to a forbidden
-// address.
-func dropsKeySet(err error) bool {
-	return refusedByOwner(err) || errors.Is(err, errForbiddenAddress)
-}
-
-// unavailable handles a failed refresh: dropsKeySet drops the cached set; any
-// other failure serves it while it is within maxJWKSStaleness of its TTL.
-// Logs carry the error class only above debug.
+// unavailable handles a failed refresh: a failure refusedByOwner reports drops
+// the cached set; any other serves it while it is within maxJWKSStaleness of
+// its TTL. Logs carry the error class only above debug.
 func (f *jwksFetcher) unavailable(location string, cause error, fetched bool) (*jose.JSONWebKeySet, error) {
 	now := f.now()
 
 	f.mu.Lock()
 	e := f.cache[location]
 
-	if dropsKeySet(cause) {
+	if refusedByOwner(cause) {
 		delete(f.cache, location)
 
 		e = nil

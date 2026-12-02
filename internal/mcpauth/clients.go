@@ -119,9 +119,9 @@ func (r *ClientResolver) noteAuthMethodChange(ctx context.Context, cached, fetch
 }
 
 // afterFetchFailure decides what a failed fetch yields. A final answer from
-// the client's host (refusedByOwner) drops the cached document and fails the
-// lookup. A passing failure (outage, timeout, spent budget, a host that now
-// resolves to a forbidden address) serves the cached document up to
+// the client's host, or a host that now resolves to a forbidden address
+// (refusedByOwner), drops the cached document and fails the lookup. A passing
+// failure (outage, timeout, spent budget) serves the cached document up to
 // maxDocumentStaleness past its expiry, so connected users keep working. Logs carry the error class only above debug: the error text can
 // quote the document.
 func (r *ClientResolver) afterFetchFailure(ctx context.Context, id string, cached *Client, err error) (fosite.Client, error) {
