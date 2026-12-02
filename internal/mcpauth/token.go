@@ -73,12 +73,13 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 
 // logTokenError logs a refused token request by its error class only: the
 // body carries codes, verifiers, refresh tokens and assertions, and fosite's
-// hints can quote it, so the hint goes to debug. A rotated or revoked refresh
-// token sent again gets its own warning: fosite has just revoked the whole
-// grant, so the user must sign in again, and a reuse can be a stolen token.
-// A refresh that lost a race with another use of the same token is noted as
-// such: nothing was revoked, and the winner holds the new pair. A client
-// whose document is unusable was logged by authenticateClient already.
+// hints can quote it, so the hint goes to debug. A refresh token sent again
+// past its grace window, or after its family was revoked or moved on, gets
+// its own warning: fosite has just revoked the whole grant, so the user must
+// sign in again, and a reuse can be a stolen token. A refresh whose token
+// could not be claimed (another use claimed it, or its window closed after
+// it was read) is noted as such: nothing was revoked. A client whose
+// document is unusable was logged by authenticateClient already.
 func (s *Server) logTokenError(ctx context.Context, r *http.Request, ar fosite.AccessRequester, err error) {
 	if errors.Is(err, errHeldDocumentUnusable) {
 		return
@@ -264,5 +265,21 @@ func (f *fositeStore) GetAccessTokenSession(ctx context.Context, signature strin
 // GetRefreshTokenSession implements oauth2.RefreshTokenStorage with the
 // token's client resolved by tokenClient.
 func (f *fositeStore) GetRefreshTokenSession(ctx context.Context, signature string, session fosite.Session) (fosite.Requester, error) {
-	return f.getActive(ctx, kindRefresh, signature, session, f.tokenClient)
+	return f.getRefresh(ctx, signature, session, f.tokenClient)
+}
+
+// RotateRefreshToken implements oauth2.RefreshTokenStorage. A refresh token
+// presented again inside its grace window is noted at info, so retries that
+// would otherwise have signed users out stay visible.
+func (f *fositeStore) RotateRefreshToken(ctx context.Context, requestID, signature string) error {
+	graced, err := f.rotateRefreshToken(ctx, requestID, signature)
+	if err != nil {
+		return err
+	}
+
+	if graced {
+		f.log.InfoContext(ctx, "mcpauth: refresh token presented again inside its grace window, rotated again")
+	}
+
+	return nil
 }

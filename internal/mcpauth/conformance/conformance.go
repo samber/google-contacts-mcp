@@ -27,8 +27,11 @@ const (
 // and Resource (Issuer + "/mcp") on opts and pass every other field to
 // mcpauth.New as given: cases set the clock, the logger, the metrics, the
 // refresh lifetime and the test fetch hooks, and the fake upstream sends the
-// browser back to opts.CallbackPath. /mcp may answer a GET with a valid token
-// however the app likes, short of 401, 403 or a server error.
+// browser back to opts.CallbackPath. The store it hands to mcpauth.New reads
+// opts.Now as its clock (mcpauth.OpenStore(db, opts.Now)): the refresh cases
+// move that clock past the grace window of a rotated refresh token. /mcp may
+// answer a GET with a valid token however the app likes, short of 401, 403
+// or a server error.
 type Factory func(t *testing.T, up mcpauth.Upstream, opts mcpauth.Config) *httptest.Server
 
 // Run executes every case against servers built by f.
@@ -89,7 +92,10 @@ func Run(t *testing.T, f Factory) {
 	t.Run("Flow/PublicClientCodeAndRefresh", func(t *testing.T) { caseFlowPublicClient(t, f) })
 	t.Run("Flow/CIMDPrivateKeyJWTCodeAndRefresh", func(t *testing.T) { caseFlowCIMDPrivateKeyJWT(t, f) })
 	t.Run("Flow/DCRPrivateKeyJWTCodeAndRefresh", func(t *testing.T) { caseFlowDCRPrivateKeyJWT(t, f) })
-	t.Run("Refresh/RotatesAndReuseRevokesFamily", func(t *testing.T) { caseRefreshRotatesAndReuseRevokesFamily(t, f) })
+	t.Run("Refresh/RotationRetiresPreviousPair", func(t *testing.T) { caseRefreshRotationRetiresPreviousPair(t, f) })
+	t.Run("Refresh/ReuseWithinWindowRotatesAgain", func(t *testing.T) { caseRefreshReuseWithinWindowRotatesAgain(t, f) })
+	t.Run("Refresh/ReuseAfterWindowRevokesFamily", func(t *testing.T) { caseRefreshReuseAfterWindowRevokesFamily(t, f) })
+	t.Run("Refresh/ConcurrentUseKeepsOnePair", func(t *testing.T) { caseRefreshConcurrentUseKeepsOnePair(t, f) })
 	t.Run("Refresh/LifetimeFromConfig", func(t *testing.T) { caseRefreshLifetimeFromConfig(t, f) })
 	t.Run("Revoke/AccessAndRefresh", func(t *testing.T) { caseRevokeAccessAndRefresh(t, f) })
 	t.Run("Revoke/AssertionChecked", func(t *testing.T) { caseRevokeAssertionChecked(t, f) })

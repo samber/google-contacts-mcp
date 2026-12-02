@@ -4,13 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/ory/fosite"
+	"github.com/ory/fosite/storage"
 	_ "modernc.org/sqlite"
 )
 
@@ -418,12 +422,13 @@ func TestStore_RefreshRotationAndCodeReuse(t *testing.T) {
 		t.Fatalf("rotate: %v", err)
 	}
 
-	if err := s.RotateRefreshToken(ctx, "req-1", "r1"); !errors.Is(err, fosite.ErrSerializationFailure) {
-		t.Fatalf("second rotate = %v, want ErrSerializationFailure", err)
-	}
-
-	if _, err := s.GetRefreshTokenSession(ctx, "r1", nil); !errors.Is(err, fosite.ErrInactiveToken) {
-		t.Fatalf("get rotated = %v, want ErrInactiveToken", err)
+	for _, claim := range []struct{ requestID, signature string }{
+		{requestID: "req-1", signature: "unknown"},
+		{requestID: "req-other", signature: "r1"},
+	} {
+		if err := s.RotateRefreshToken(ctx, claim.requestID, claim.signature); !errors.Is(err, fosite.ErrSerializationFailure) {
+			t.Fatalf("rotate %+v = %v, want ErrSerializationFailure", claim, err)
+		}
 	}
 
 	if err := s.CreateAuthorizeCodeSession(ctx, "c1", newRequest("req-2", testClientA, "u1")); err != nil {
@@ -440,6 +445,284 @@ func TestStore_RefreshRotationAndCodeReuse(t *testing.T) {
 
 	if _, err := s.GetAuthorizeCodeSession(ctx, "c1", nil); !errors.Is(err, fosite.ErrInvalidatedAuthorizeCode) {
 		t.Fatalf("get invalidated code = %v", err)
+	}
+}
+
+// testFamily is the request id of the token family the refresh tests rotate.
+const testFamily = "req-1"
+
+// issuePair stores an access and a refresh token for req.
+func issuePair(t *testing.T, s *Store, req fosite.Requester, access, refresh string) {
+	t.Helper()
+
+	if err := s.CreateAccessTokenSession(context.Background(), access, req); err != nil {
+		t.Fatalf("CreateAccessTokenSession(%s): %v", access, err)
+	}
+
+	if err := s.CreateRefreshTokenSession(context.Background(), refresh, access, req); err != nil {
+		t.Fatalf("CreateRefreshTokenSession(%s): %v", refresh, err)
+	}
+}
+
+// refreshInTx runs the storage calls of fosite's refresh grant: the rotation
+// of presented and the new pair, in the transaction fosite opens when the
+// store offers one.
+func refreshInTx(ctx context.Context, s *Store, req fosite.Requester, presented, access, refresh string) (err error) {
+	ctx, err = storage.MaybeBeginTx(ctx, s)
+	if err != nil {
+		return err
+	}
+
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, storage.MaybeRollbackTx(ctx, s))
+		}
+	}()
+
+	if err := s.RotateRefreshToken(ctx, req.GetID(), presented); err != nil {
+		return err
+	}
+
+	if err := s.CreateAccessTokenSession(ctx, access, req); err != nil {
+		return err
+	}
+
+	if err := s.CreateRefreshTokenSession(ctx, refresh, access, req); err != nil {
+		return err
+	}
+
+	return storage.MaybeCommitTx(ctx, s)
+}
+
+// rotate refreshes the family with presented, as fosite does, and fails the test on any error.
+func rotate(t *testing.T, s *Store, req fosite.Requester, presented, access, refresh string) {
+	t.Helper()
+
+	if err := refreshInTx(context.Background(), s, req, presented, access, refresh); err != nil {
+		t.Fatalf("refresh with %s: %v", presented, err)
+	}
+}
+
+// wantReuse asserts that refresh is a reuse: fosite reads it as inactive, and
+// a rotation cannot claim it.
+func wantReuse(t *testing.T, s *Store, refresh string) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	if _, err := s.GetRefreshTokenSession(ctx, refresh, nil); !errors.Is(err, fosite.ErrInactiveToken) {
+		t.Fatalf("GetRefreshTokenSession(%s) = %v, want ErrInactiveToken", refresh, err)
+	}
+
+	if err := s.RotateRefreshToken(ctx, testFamily, refresh); !errors.Is(err, fosite.ErrSerializationFailure) {
+		t.Fatalf("RotateRefreshToken(%s) = %v, want ErrSerializationFailure", refresh, err)
+	}
+}
+
+// activeTokens lists the active tokens of the test family as kind:signature.
+func activeTokens(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+
+	rows, err := db.QueryContext(context.Background(),
+		`SELECT kind || ':' || signature FROM auth_tokens WHERE request_id = ? AND active = 1 ORDER BY kind, signature`,
+		testFamily)
+	if err != nil {
+		t.Fatalf("list active tokens: %v", err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	var out []string
+
+	for rows.Next() {
+		var token string
+		if err := rows.Scan(&token); err != nil {
+			t.Fatalf("scan active token: %v", err)
+		}
+
+		out = append(out, token)
+	}
+
+	if err := rows.Err(); err != nil {
+		t.Fatalf("list active tokens: %v", err)
+	}
+
+	return out
+}
+
+// TestStore_RefreshGraceWindow checks the grace window of a rotated refresh
+// token: it works again until refreshReuseGrace after its first rotation, a
+// retry does not extend that, and the window's end is exclusive.
+func TestStore_RefreshGraceWindow(t *testing.T) {
+	t.Parallel()
+
+	s, db, clock := openTestStore(t)
+	ctx := context.Background()
+	req := newRequest(testFamily, testClientA, "u1")
+
+	saveClient(t, s, testClientA)
+	issuePair(t, s, req, "a0", "r0")
+	rotate(t, s, req, "r0", "a1", "r1")
+
+	clock.t = testNow.Add(refreshReuseGrace - time.Second)
+
+	if _, err := s.GetRefreshTokenSession(ctx, "r0", nil); err != nil {
+		t.Fatalf("GetRefreshTokenSession inside the window = %v, want the session", err)
+	}
+
+	rotate(t, s, req, "r0", "a2", "r2")
+
+	if got, want := activeTokens(t, db), []string{"access:a2", "refresh:r2"}; !slices.Equal(got, want) {
+		t.Fatalf("active tokens after the retry = %v, want %v", got, want)
+	}
+
+	if n := count(t, db, `SELECT count(*) FROM auth_tokens WHERE signature = 'r0' AND grace_until = ?`,
+		testNow.Add(refreshReuseGrace).Unix()); n != 1 {
+		t.Fatalf("r0 rows whose window ends %v after the first rotation = %d, want 1", refreshReuseGrace, n)
+	}
+
+	clock.t = testNow.Add(refreshReuseGrace)
+	wantReuse(t, s, "r0")
+}
+
+// TestStore_RefreshFamilyTokenNotGraced checks that a refresh token revoked
+// as another token of its family is never graced: neither one never
+// presented, nor one presented earlier whose family has since moved on.
+func TestStore_RefreshFamilyTokenNotGraced(t *testing.T) {
+	t.Parallel()
+
+	s, db, clock := openTestStore(t)
+	req := newRequest(testFamily, testClientA, "u1")
+
+	saveClient(t, s, testClientA)
+	issuePair(t, s, req, "a0", "r0")
+	rotate(t, s, req, "r0", "a1", "r1")
+
+	clock.t = testNow.Add(time.Second)
+	rotate(t, s, req, "r0", "a2", "r2")
+	wantReuse(t, s, "r1")
+
+	clock.t = testNow.Add(2 * time.Second)
+	rotate(t, s, req, "r2", "a3", "r3")
+	wantReuse(t, s, "r0")
+
+	if got, want := activeTokens(t, db), []string{"access:a3", "refresh:r3"}; !slices.Equal(got, want) {
+		t.Fatalf("active tokens = %v, want %v", got, want)
+	}
+}
+
+// TestStore_RevokeClearsGrace checks that a revoked family never comes back
+// through the grace window of its last rotated refresh token.
+func TestStore_RevokeClearsGrace(t *testing.T) {
+	t.Parallel()
+
+	s, db, _ := openTestStore(t)
+	ctx := context.Background()
+	req := newRequest(testFamily, testClientA, "u1")
+
+	saveClient(t, s, testClientA)
+	issuePair(t, s, req, "a0", "r0")
+	rotate(t, s, req, "r0", "a1", "r1")
+
+	if err := s.RevokeRefreshToken(ctx, testFamily); err != nil {
+		t.Fatalf("RevokeRefreshToken: %v", err)
+	}
+
+	if err := s.RevokeAccessToken(ctx, testFamily); err != nil {
+		t.Fatalf("RevokeAccessToken: %v", err)
+	}
+
+	wantReuse(t, s, "r0")
+
+	if n := count(t, db, `SELECT count(*) FROM auth_tokens WHERE grace_until IS NOT NULL`); n != 0 {
+		t.Fatalf("graced rows after revocation = %d, want 0", n)
+	}
+
+	if got := activeTokens(t, db); len(got) != 0 {
+		t.Fatalf("active tokens after revocation = %v, want none", got)
+	}
+}
+
+// TestStore_ConcurrentRotationLeavesOnePair runs fosite's refresh storage
+// calls from many goroutines with one refresh token: each rotation and its
+// new pair commit together, one after the other, so every refresh succeeds
+// inside the grace window and exactly one pair stays active.
+func TestStore_ConcurrentRotationLeavesOnePair(t *testing.T) {
+	t.Parallel()
+
+	// concurrentRotations is enough goroutines to make an unserialized race likely.
+	const concurrentRotations = 16
+
+	s, db, _ := openTestStore(t)
+	ctx := context.Background()
+	req := newRequest(testFamily, testClientA, "u1")
+
+	saveClient(t, s, testClientA)
+	issuePair(t, s, req, "a0", "r0")
+
+	errs := make([]error, concurrentRotations)
+
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() {
+			errs[i] = refreshInTx(ctx, s, req, "r0", fmt.Sprintf("a%d", i+1), fmt.Sprintf("r%d", i+1))
+		})
+	}
+
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("refresh %d: %v", i+1, err)
+		}
+	}
+
+	live := activeTokens(t, db)
+	if len(live) != 2 || strings.TrimPrefix(live[0], "access:a") != strings.TrimPrefix(live[1], "refresh:r") {
+		t.Fatalf("active tokens = %v, want the access and refresh token of one refresh", live)
+	}
+}
+
+// TestStore_RotationRolledBackKeepsToken checks that the store opens the
+// transaction fosite wraps a refresh in: when the new pair cannot be stored,
+// the rolled-back rotation leaves the presented token and its family as they were.
+func TestStore_RotationRolledBackKeepsToken(t *testing.T) {
+	t.Parallel()
+
+	s, db, _ := openTestStore(t)
+	req := newRequest(testFamily, testClientA, "u1")
+
+	saveClient(t, s, testClientA)
+	issuePair(t, s, req, "a0", "r0")
+
+	txs, ok := any(s).(storage.Transactional)
+	if !ok {
+		t.Fatal("Store does not implement storage.Transactional")
+	}
+
+	ctx, err := txs.BeginTX(context.Background())
+	if err != nil {
+		t.Fatalf("BeginTX: %v", err)
+	}
+
+	if _, err := txs.BeginTX(ctx); err == nil {
+		t.Fatal("BeginTX inside a transaction succeeded, want a refusal")
+	}
+
+	if err := s.RotateRefreshToken(ctx, testFamily, "r0"); err != nil {
+		t.Fatalf("RotateRefreshToken: %v", err)
+	}
+
+	if err := txs.Rollback(ctx); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+
+	if got, want := activeTokens(t, db), []string{"access:a0", "refresh:r0"}; !slices.Equal(got, want) {
+		t.Fatalf("active tokens after rollback = %v, want %v", got, want)
+	}
+
+	if n := count(t, db, `SELECT count(*) FROM auth_tokens WHERE grace_until IS NOT NULL`); n != 0 {
+		t.Fatalf("graced rows after rollback = %d, want 0", n)
 	}
 }
 

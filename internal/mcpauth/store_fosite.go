@@ -13,6 +13,7 @@ import (
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/handler/oauth2"
 	"github.com/ory/fosite/handler/pkce"
+	"github.com/ory/fosite/storage"
 )
 
 // Compile-time checks that Store is a complete fosite storage backend.
@@ -21,6 +22,7 @@ var (
 	_ oauth2.CoreStorage            = (*Store)(nil)
 	_ oauth2.TokenRevocationStorage = (*Store)(nil)
 	_ pkce.PKCERequestStorage       = (*Store)(nil)
+	_ storage.Transactional         = (*Store)(nil)
 	_ fosite.Client                 = (*Client)(nil)
 	_ fosite.OpenIDConnectClient    = (*Client)(nil)
 )
@@ -65,6 +67,11 @@ const (
 	// fallbackRefreshTTL is the longest refresh token lifetime a product sets.
 	fallbackRefreshTTL = 180 * 24 * time.Hour
 )
+
+// refreshReuseGrace is how long a rotated refresh token works again after its
+// first rotation: an agent that retries a refresh after a timeout, whose answer
+// it never got, keeps the user signed in.
+const refreshReuseGrace = 30 * time.Second
 
 // storedFormKeys are the authorize-request parameters fosite reads back from
 // storage. Everything else is dropped so codes, verifiers and refresh tokens
@@ -501,7 +508,7 @@ func tokenExpiryAndOwner(sess fosite.Session, exp tokenKindExpiry, now time.Time
 // createToken stores req under (kind, signature). The session subject becomes
 // user_id so DeleteUserRows finds the row. Issuing a code or refresh token also
 // marks the client as used, which PurgeUnusedClients relies on.
-func (s *Store) createToken(ctx context.Context, kind, signature string, req fosite.Requester) (err error) {
+func (s *Store) createToken(ctx context.Context, kind, signature string, req fosite.Requester) error {
 	client := req.GetClient()
 	if client == nil {
 		return fmt.Errorf("mcpauth: create %s token: request has no client", kind)
@@ -531,65 +538,66 @@ func (s *Store) createToken(ctx context.Context, kind, signature string, req fos
 	now := s.now()
 	expiresAt, userID := tokenExpiryAndOwner(sess, tokenExpiry[kind], now)
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("mcpauth: create %s token: begin: %w", kind, err)
-	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, tx.Rollback())
+	return s.inTx(ctx, "create "+kind+" token", func(conn sqlConn) error {
+		if _, err := conn.ExecContext(ctx, `
+			INSERT INTO auth_tokens (signature, kind, request_id, user_id, client_id, data, expires_at, active, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+			signature, kind, req.GetID(), userID, client.GetID(), data, expiresAt.Unix(), now.Unix()); err != nil {
+			return fmt.Errorf("mcpauth: create %s token: %w", kind, err)
 		}
-	}()
 
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO auth_tokens (signature, kind, request_id, user_id, client_id, data, expires_at, active, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-		signature, kind, req.GetID(), userID, client.GetID(), data, expiresAt.Unix(), now.Unix()); err != nil {
-		return fmt.Errorf("mcpauth: create %s token: %w", kind, err)
-	}
-
-	if kind == kindCode || kind == kindRefresh {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE auth_clients SET last_used_at = ? WHERE id = ?`, now.Unix(), client.GetID()); err != nil {
-			return fmt.Errorf("mcpauth: create %s token: mark client used: %w", kind, err)
+		if kind == kindCode || kind == kindRefresh {
+			if _, err := conn.ExecContext(ctx,
+				`UPDATE auth_clients SET last_used_at = ? WHERE id = ?`, now.Unix(), client.GetID()); err != nil {
+				return fmt.Errorf("mcpauth: create %s token: mark client used: %w", kind, err)
+			}
 		}
-	}
 
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("mcpauth: create %s token: commit: %w", kind, err)
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // clientLookup resolves the client id stored with a token.
 type clientLookup func(ctx context.Context, id string) (fosite.Client, error)
 
-// getToken loads the request stored under (kind, signature) and reports
-// whether the row is still active. A missing row is fosite.ErrNotFound. The
-// session is decoded into session when non-nil, else into a new
-// DefaultSession, and the client is resolved with lookup.
-func (s *Store) getToken(ctx context.Context, kind, signature string, session fosite.Session, lookup clientLookup) (fosite.Requester, bool, error) {
+// tokenState is the state of a stored token beside its request.
+type tokenState struct {
+	active bool
+	// graceUntil ends the grace window of a rotated refresh token, in Unix
+	// seconds; nullable, NULL when the token is not graced.
+	graceUntil sql.NullInt64
+}
+
+// graced reports whether a rotated refresh token is still inside its grace window at now.
+func (st tokenState) graced(now time.Time) bool {
+	return st.graceUntil.Valid && st.graceUntil.Int64 > now.Unix()
+}
+
+// getToken loads the request stored under (kind, signature) and the row's
+// state. A missing row is fosite.ErrNotFound. The session is decoded into
+// session when non-nil, else into a new DefaultSession, and the client is
+// resolved with lookup.
+func (s *Store) getToken(ctx context.Context, kind, signature string, session fosite.Session, lookup clientLookup) (fosite.Requester, tokenState, error) {
 	var (
 		clientID string
 		data     []byte
-		active   bool
+		state    tokenState
 	)
 
-	err := s.db.QueryRowContext(ctx,
-		`SELECT client_id, data, active FROM auth_tokens WHERE kind = ? AND signature = ?`, kind, signature).
-		Scan(&clientID, &data, &active)
+	err := s.conn(ctx).QueryRowContext(ctx,
+		`SELECT client_id, data, active, grace_until FROM auth_tokens WHERE kind = ? AND signature = ?`, kind, signature).
+		Scan(&clientID, &data, &state.active, &state.graceUntil)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false, fosite.ErrNotFound
+		return nil, state, fosite.ErrNotFound
 	}
 
 	if err != nil {
-		return nil, false, fmt.Errorf("mcpauth: get %s token: %w", kind, err)
+		return nil, state, fmt.Errorf("mcpauth: get %s token: %w", kind, err)
 	}
 
 	var sr storedRequest
 	if err := json.Unmarshal(data, &sr); err != nil {
-		return nil, false, fmt.Errorf("mcpauth: get %s token: decode request: %w", kind, err)
+		return nil, state, fmt.Errorf("mcpauth: get %s token: decode request: %w", kind, err)
 	}
 
 	if session == nil {
@@ -597,12 +605,12 @@ func (s *Store) getToken(ctx context.Context, kind, signature string, session fo
 	}
 
 	if err := json.Unmarshal(sr.Session, session); err != nil {
-		return nil, false, fmt.Errorf("mcpauth: get %s token: decode session: %w", kind, err)
+		return nil, state, fmt.Errorf("mcpauth: get %s token: decode session: %w", kind, err)
 	}
 
 	client, err := lookup(ctx, clientID)
 	if err != nil {
-		return nil, false, err
+		return nil, state, err
 	}
 
 	return &fosite.Request{
@@ -615,11 +623,11 @@ func (s *Store) getToken(ctx context.Context, kind, signature string, session fo
 		GrantedAudience:   sr.GrantedAudience,
 		Form:              sr.Form,
 		Session:           session,
-	}, active, nil
+	}, state, nil
 }
 
 func (s *Store) deleteToken(ctx context.Context, kind, signature string) error {
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := s.conn(ctx).ExecContext(ctx,
 		`DELETE FROM auth_tokens WHERE kind = ? AND signature = ?`, kind, signature); err != nil {
 		return fmt.Errorf("mcpauth: delete %s token: %w", kind, err)
 	}
@@ -627,22 +635,113 @@ func (s *Store) deleteToken(ctx context.Context, kind, signature string) error {
 	return nil
 }
 
-// deactivate marks inactive every row of the given kinds issued for requestID.
+// deactivate marks inactive every row of the given kinds issued for
+// requestID. A revoked token is never graced: its grace window is cleared.
 func (s *Store) deactivate(ctx context.Context, requestID string, kinds ...string) error {
-	return deactivate(ctx, s.db, requestID, kinds...)
-}
-
-// execer is satisfied by *sql.DB and *sql.Tx.
-type execer interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
-func deactivate(ctx context.Context, db execer, requestID string, kinds ...string) error {
 	for _, kind := range kinds {
-		if _, err := db.ExecContext(ctx,
-			`UPDATE auth_tokens SET active = 0 WHERE request_id = ? AND kind = ?`, requestID, kind); err != nil {
+		if _, err := s.conn(ctx).ExecContext(ctx,
+			`UPDATE auth_tokens SET active = 0, grace_until = NULL WHERE request_id = ? AND kind = ?`,
+			requestID, kind); err != nil {
 			return fmt.Errorf("mcpauth: revoke %s tokens: %w", kind, err)
 		}
+	}
+
+	return nil
+}
+
+// txKey carries, in the context fosite passes on, the transaction BeginTX opened.
+type txKey struct{}
+
+// errNoTx refuses a commit or rollback on a context BeginTX did not return.
+var errNoTx = errors.New("mcpauth: no transaction in context")
+
+// sqlConn is satisfied by *sql.DB and *sql.Tx.
+type sqlConn interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// conn returns the transaction BeginTX opened for ctx, else the database.
+// Every token method reads through it: on a one-connection pool, a
+// statement outside the open transaction would wait for it forever.
+func (s *Store) conn(ctx context.Context) sqlConn {
+	if tx, ok := ctx.Value(txKey{}).(*sql.Tx); ok {
+		return tx
+	}
+
+	return s.db
+}
+
+// inTx runs fn in the transaction BeginTX opened for ctx, which its owner
+// commits, or else in a transaction of its own.
+func (s *Store) inTx(ctx context.Context, op string, fn func(conn sqlConn) error) (err error) {
+	if tx, ok := ctx.Value(txKey{}).(*sql.Tx); ok {
+		return fn(tx)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("mcpauth: %s: begin: %w", op, err)
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, tx.Rollback())
+		}
+	}()
+
+	if err := fn(tx); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("mcpauth: %s: commit: %w", op, err)
+	}
+
+	return nil
+}
+
+// BeginTX implements storage.Transactional. fosite opens a transaction
+// around the storage calls of a code exchange, of a refresh and of a reuse
+// revocation. A refresh's rotation and its new pair then commit together:
+// a failed refresh keeps the presented token, and concurrent refreshes of
+// one family run one after the other, so only the last pair lives.
+func (s *Store) BeginTX(ctx context.Context) (context.Context, error) {
+	if _, ok := ctx.Value(txKey{}).(*sql.Tx); ok {
+		return ctx, errors.New("mcpauth: begin transaction: one is already open")
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ctx, fmt.Errorf("mcpauth: begin transaction: %w", err)
+	}
+
+	return context.WithValue(ctx, txKey{}, tx), nil
+}
+
+// Commit implements storage.Transactional.
+func (s *Store) Commit(ctx context.Context) error {
+	tx, ok := ctx.Value(txKey{}).(*sql.Tx)
+	if !ok {
+		return errNoTx
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("mcpauth: commit transaction: %w", err)
+	}
+
+	return nil
+}
+
+// Rollback implements storage.Transactional. fosite also rolls back after a
+// failed commit; a transaction already finished is not an error.
+func (s *Store) Rollback(ctx context.Context) error {
+	tx, ok := ctx.Value(txKey{}).(*sql.Tx)
+	if !ok {
+		return errNoTx
+	}
+
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		return fmt.Errorf("mcpauth: roll back transaction: %w", err)
 	}
 
 	return nil
@@ -661,12 +760,12 @@ func (s *Store) GetAuthorizeCodeSession(ctx context.Context, signature string, s
 }
 
 func (s *Store) getCode(ctx context.Context, signature string, session fosite.Session, lookup clientLookup) (fosite.Requester, error) {
-	req, active, err := s.getToken(ctx, kindCode, signature, session, lookup)
+	req, state, err := s.getToken(ctx, kindCode, signature, session, lookup)
 	if err != nil {
 		return nil, err
 	}
 
-	if !active {
+	if !state.active {
 		return req, fosite.ErrInvalidatedAuthorizeCode
 	}
 
@@ -678,7 +777,7 @@ func (s *Store) getCode(ctx context.Context, signature string, session fosite.Se
 // exactly one succeeds; the other gets fosite.ErrInvalidatedAuthorizeCode,
 // which fosite turns into a rejected token request before storing any token.
 func (s *Store) InvalidateAuthorizeCodeSession(ctx context.Context, signature string) error {
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.conn(ctx).ExecContext(ctx,
 		`UPDATE auth_tokens SET active = 0 WHERE kind = ? AND signature = ? AND active = 1`, kindCode, signature)
 	if err != nil {
 		return fmt.Errorf("mcpauth: invalidate code: %w", err)
@@ -694,7 +793,7 @@ func (s *Store) InvalidateAuthorizeCodeSession(ctx context.Context, signature st
 	}
 
 	var exists int
-	if err := s.db.QueryRowContext(ctx,
+	if err := s.conn(ctx).QueryRowContext(ctx,
 		`SELECT count(*) FROM auth_tokens WHERE kind = ? AND signature = ?`, kindCode, signature).Scan(&exists); err != nil {
 		return fmt.Errorf("mcpauth: invalidate code: %w", err)
 	}
@@ -728,20 +827,37 @@ func (s *Store) CreateRefreshTokenSession(ctx context.Context, signature, _ stri
 	return s.createToken(ctx, kindRefresh, signature, req)
 }
 
-// GetRefreshTokenSession implements oauth2.RefreshTokenStorage. A revoked or
-// rotated token returns the request with fosite.ErrInactiveToken, which fosite
-// treats as reuse and answers by revoking the whole family.
+// GetRefreshTokenSession implements oauth2.RefreshTokenStorage with the
+// grace window of getRefresh.
 func (s *Store) GetRefreshTokenSession(ctx context.Context, signature string, session fosite.Session) (fosite.Requester, error) {
-	return s.getActive(ctx, kindRefresh, signature, session, s.GetClient)
+	return s.getRefresh(ctx, signature, session, s.GetClient)
 }
 
-func (s *Store) getActive(ctx context.Context, kind, signature string, session fosite.Session, lookup clientLookup) (fosite.Requester, error) {
-	req, active, err := s.getToken(ctx, kind, signature, session, lookup)
+// getRefresh loads a refresh token. A rotated token still inside its grace
+// window is returned as live, for fosite to rotate it again. Any other
+// inactive token, revoked or past its window, returns the request with
+// fosite.ErrInactiveToken, which fosite treats as reuse and answers by
+// revoking the whole family.
+func (s *Store) getRefresh(ctx context.Context, signature string, session fosite.Session, lookup clientLookup) (fosite.Requester, error) {
+	req, state, err := s.getToken(ctx, kindRefresh, signature, session, lookup)
 	if err != nil {
 		return nil, err
 	}
 
-	if !active {
+	if !state.active && !state.graced(s.now()) {
+		return req, fosite.ErrInactiveToken
+	}
+
+	return req, nil
+}
+
+func (s *Store) getActive(ctx context.Context, kind, signature string, session fosite.Session, lookup clientLookup) (fosite.Requester, error) {
+	req, state, err := s.getToken(ctx, kind, signature, session, lookup)
+	if err != nil {
+		return nil, err
+	}
+
+	if !state.active {
 		return req, fosite.ErrInactiveToken
 	}
 
@@ -753,49 +869,88 @@ func (s *Store) DeleteRefreshTokenSession(ctx context.Context, signature string)
 	return s.deleteToken(ctx, kindRefresh, signature)
 }
 
-// RotateRefreshToken implements oauth2.RefreshTokenStorage with no grace
-// period: the used refresh token and every token of its family are revoked
-// at once, and fosite then stores the new pair under the same request id.
-// The used token is claimed first with an active = 1 guard, in the same
-// transaction, so of two concurrent refreshes with one token exactly one
-// rotates; the other gets fosite.ErrSerializationFailure, which fosite
-// reports as concurrent use of the same token.
-func (s *Store) RotateRefreshToken(ctx context.Context, requestID, signature string) (err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("mcpauth: rotate refresh token: begin: %w", err)
-	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, tx.Rollback())
-		}
-	}()
+// RotateRefreshToken implements oauth2.RefreshTokenStorage with the grace
+// window of rotateRefreshToken.
+func (s *Store) RotateRefreshToken(ctx context.Context, requestID, signature string) error {
+	_, err := s.rotateRefreshToken(ctx, requestID, signature)
 
-	res, err := tx.ExecContext(ctx,
-		`UPDATE auth_tokens SET active = 0 WHERE kind = ? AND signature = ? AND request_id = ? AND active = 1`,
-		kindRefresh, signature, requestID)
+	return err
+}
+
+// rotateRefreshToken retires the family of the presented refresh token, in
+// the transaction fosite opened when it opened one, before fosite stores the
+// new pair under the same request id. It reports whether the token was
+// claimed inside its grace window.
+//
+// The presented token is claimed first (claimRefresh). Every other refresh
+// and access token of the family then becomes inactive and loses any grace,
+// so only the pair about to be stored lives, and those tokens count as reuse
+// when presented.
+func (s *Store) rotateRefreshToken(ctx context.Context, requestID, signature string) (bool, error) {
+	now := s.now()
+	graced := false
+
+	err := s.inTx(ctx, "rotate refresh token", func(conn sqlConn) error {
+		var err error
+		if graced, err = claimRefresh(ctx, conn, requestID, signature, now); err != nil {
+			return err
+		}
+
+		if _, err := conn.ExecContext(ctx, `
+			UPDATE auth_tokens SET active = 0, grace_until = NULL
+			WHERE request_id = ? AND kind IN (?, ?) AND NOT (kind = ? AND signature = ?)`,
+			requestID, kindRefresh, kindAccess, kindRefresh, signature); err != nil {
+			return fmt.Errorf("mcpauth: rotate refresh token: revoke family: %w", err)
+		}
+
+		return nil
+	})
 	if err != nil {
-		return fmt.Errorf("mcpauth: rotate refresh token: %w", err)
+		return false, err
+	}
+
+	return graced, nil
+}
+
+// claimRefresh claims the presented refresh token for a rotation and reports
+// whether it was claimed inside its grace window. An active token becomes
+// inactive and its window opens, set once and never extended. An inactive
+// token is claimed only inside that window. When nothing is claimed (an
+// unknown or revoked token, or a window that closed after fosite read it)
+// the answer is fosite.ErrSerializationFailure, which fosite reports as
+// concurrent use of the same token, revoking nothing.
+func claimRefresh(ctx context.Context, conn sqlConn, requestID, signature string, now time.Time) (bool, error) {
+	res, err := conn.ExecContext(ctx, `
+		UPDATE auth_tokens SET active = 0, grace_until = COALESCE(grace_until, ?)
+		WHERE kind = ? AND signature = ? AND request_id = ? AND active = 1`,
+		now.Add(refreshReuseGrace).Unix(), kindRefresh, signature, requestID)
+	if err != nil {
+		return false, fmt.Errorf("mcpauth: rotate refresh token: %w", err)
 	}
 
 	n, err := rowsAffected(res, "rotate refresh token")
+	if err != nil || n > 0 {
+		return false, err
+	}
+
+	// A write rather than a read, so the window is checked under the write lock.
+	res, err = conn.ExecContext(ctx, `
+		UPDATE auth_tokens SET active = 0
+		WHERE kind = ? AND signature = ? AND request_id = ? AND active = 0 AND grace_until > ?`,
+		kindRefresh, signature, requestID, now.Unix())
 	if err != nil {
-		return err
+		return false, fmt.Errorf("mcpauth: rotate refresh token: grace: %w", err)
+	}
+
+	if n, err = rowsAffected(res, "rotate refresh token: grace"); err != nil {
+		return false, err
 	}
 
 	if n == 0 {
-		return fosite.ErrSerializationFailure
+		return false, fosite.ErrSerializationFailure
 	}
 
-	if err := deactivate(ctx, tx, requestID, kindRefresh, kindAccess); err != nil {
-		return err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("mcpauth: rotate refresh token: commit: %w", err)
-	}
-
-	return nil
+	return true, nil
 }
 
 // RevokeRefreshToken implements oauth2.TokenRevocationStorage: every refresh

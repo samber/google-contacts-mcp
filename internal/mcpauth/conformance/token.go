@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,6 +42,17 @@ const (
 	shortRefreshTTL = 2 * time.Second
 	// refreshExpiryWait outlasts shortRefreshTTL plus that rounding.
 	refreshExpiryWait = shortRefreshTTL + time.Second
+	// refreshReuseWindow is the standard's grace window: a refresh token
+	// works again for this long after its first rotation.
+	refreshReuseWindow = 30 * time.Second
+	// insideRefreshReuseWindow sits well inside the window: the store keeps
+	// whole seconds, so a retry one second before its end could fall after it.
+	insideRefreshReuseWindow = refreshReuseWindow - 10*time.Second
+	// pastRefreshReuseWindow lies past the window, whole seconds included.
+	pastRefreshReuseWindow = refreshReuseWindow + time.Second
+	// concurrentRefreshes is how many requests send one refresh token at once:
+	// enough to make an unserialized rotation likely to leave two pairs.
+	concurrentRefreshes = 8
 	// pastDocumentCache is beyond the longest a client document is cached (24 h).
 	pastDocumentCache = 25 * time.Hour
 	// documentPath is where a case publishes its client document.
@@ -274,12 +286,24 @@ func caseFlowDCRPrivateKeyJWT(t *testing.T, f Factory) {
 	wantCodeAndRefresh(t, tokenClient{srv: srv, id: kc.id, key: &kc})
 }
 
-// caseRefreshRotatesAndReuseRevokesFamily pins rotation and the price of a
-// reuse. Each refresh returns a new pair and retires the previous one. A
-// refresh token sent twice, as by an agent retrying after a timeout, gets
-// invalid_grant the second time, and the pair the first use returned is
-// revoked with it (fosite's family revocation): the user signs in again.
-func caseRefreshRotatesAndReuseRevokesFamily(t *testing.T, f Factory) {
+// newClockedServer builds a server whose clock a case advances, with a
+// registered public client.
+func newClockedServer(t *testing.T, f Factory) (tokenClient, *offsetClock) {
+	t.Helper()
+
+	clock := &offsetClock{}
+	cfg := baseConfig()
+	cfg.Now = clock.now
+	srv := f(t, NewFakeUpstream("user-1"), cfg)
+
+	return tokenClient{srv: srv, id: registerPublicClient(t, srv)}, clock
+}
+
+// caseRefreshRotationRetiresPreviousPair pins rotation: each refresh returns
+// a new pair, and the previous access token stops working at once. Once the
+// new refresh token is used, the previous one is dead even inside the grace
+// window: sending it is a reuse, which revokes the family.
+func caseRefreshRotationRetiresPreviousPair(t *testing.T, f Factory) {
 	t.Helper()
 
 	srv := newServer(t, f)
@@ -291,15 +315,120 @@ func caseRefreshRotatesAndReuseRevokesFamily(t *testing.T, f Factory) {
 	wantMCPRefused(t, srv, first.access)
 	wantMCPAccepted(t, srv, second.access)
 
-	// The same refresh token again, within the same second.
-	wantGrantRefused(t, c.refresh(t, first.refresh))
+	third := wantTokenPair(t, c.refresh(t, second.refresh))
 
-	// The whole family is revoked: the pair the first use returned too.
 	wantMCPRefused(t, srv, second.access)
+	wantMCPAccepted(t, srv, third.access)
+
+	wantGrantRefused(t, c.refresh(t, first.refresh))
+	wantMCPRefused(t, srv, third.access)
+}
+
+// caseRefreshReuseWithinWindowRotatesAgain pins the grace window: a refresh
+// token sent again within 30 s of its rotation, as by an agent retrying after
+// a timeout, gets a new working pair. Only the latest pair of a family lives,
+// so the pair the first use returned stops working; its refresh token was
+// never presented, so sending it is a reuse, which revokes the family.
+func caseRefreshReuseWithinWindowRotatesAgain(t *testing.T, f Factory) {
+	t.Helper()
+
+	c, clock := newClockedServer(t, f)
+
+	first := c.signIn(t)
+	second := wantTokenPair(t, c.refresh(t, first.refresh))
+
+	clock.advance(insideRefreshReuseWindow)
+
+	third := wantTokenPair(t, c.refresh(t, first.refresh))
+	if third.access == second.access || third.refresh == second.refresh {
+		t.Errorf("the retry returned a token of the pair the first use returned")
+	}
+
+	wantMCPAccepted(t, c.srv, third.access)
+	wantMCPRefused(t, c.srv, second.access)
+
+	// The first use's refresh token is a reuse: the whole family is revoked.
+	wantGrantRefused(t, c.refresh(t, second.refresh))
+	wantMCPRefused(t, c.srv, third.access)
+	wantGrantRefused(t, c.refresh(t, third.refresh))
+
+	// A new sign-in starts a new, working family.
+	wantMCPAccepted(t, c.srv, c.signIn(t).access)
+}
+
+// caseRefreshReuseAfterWindowRevokesFamily pins the price of a late reuse:
+// past the window, a rotated refresh token sent again answers invalid_grant,
+// and the whole family is revoked, the latest pair included (RFC 6819
+// 5.2.2.3): the user signs in again.
+func caseRefreshReuseAfterWindowRevokesFamily(t *testing.T, f Factory) {
+	t.Helper()
+
+	c, clock := newClockedServer(t, f)
+
+	first := c.signIn(t)
+	second := wantTokenPair(t, c.refresh(t, first.refresh))
+
+	clock.advance(pastRefreshReuseWindow)
+
+	wantGrantRefused(t, c.refresh(t, first.refresh))
+	wantMCPRefused(t, c.srv, second.access)
 	wantGrantRefused(t, c.refresh(t, second.refresh))
 
 	// A new sign-in starts a new, working family.
-	wantMCPAccepted(t, srv, c.signIn(t).access)
+	wantMCPAccepted(t, c.srv, c.signIn(t).access)
+}
+
+// caseRefreshConcurrentUseKeepsOnePair sends one refresh token in several
+// requests at once, inside the window. None fails on the server's side, and
+// exactly one of the pairs returned works afterwards, refresh token included.
+func caseRefreshConcurrentUseKeepsOnePair(t *testing.T, f Factory) {
+	t.Helper()
+
+	srv := newServer(t, f)
+	c := tokenClient{srv: srv, id: registerPublicClient(t, srv)}
+	form := c.authenticate(t, refreshForm(c.signIn(t).refresh))
+
+	replies := make([]tokenReply, concurrentRefreshes)
+	errs := make([]error, concurrentRefreshes)
+
+	var wg sync.WaitGroup
+	for i := range replies {
+		wg.Go(func() { replies[i], errs[i] = sendForm(srv, tokenPath, form, nil) })
+	}
+
+	wg.Wait()
+
+	var live []tokenPair
+
+	for i, r := range replies {
+		if errs[i] != nil {
+			t.Fatalf("concurrent refresh: %v", errs[i])
+		}
+
+		if r.status >= http.StatusInternalServerError {
+			t.Fatalf("concurrent refresh answered %d %s, want no server error", r.status, r.raw)
+		}
+
+		if r.status != http.StatusOK {
+			continue
+		}
+
+		pair := wantTokenPair(t, r)
+
+		switch status, _ := callMCP(t, srv, pair.access); {
+		case status == http.StatusUnauthorized:
+		case status == http.StatusForbidden || status >= http.StatusInternalServerError:
+			t.Fatalf("/mcp answered %d, want the token accepted or refused as invalid", status)
+		default:
+			live = append(live, pair)
+		}
+	}
+
+	if len(live) != 1 {
+		t.Fatalf("%d pairs work after %d concurrent refreshes with one token, want exactly one", len(live), concurrentRefreshes)
+	}
+
+	wantMCPAccepted(t, srv, wantTokenPair(t, c.refresh(t, live[0].refresh)).access)
 }
 
 // caseRefreshLifetimeFromConfig issues refresh tokens for Config.RefreshTTL:

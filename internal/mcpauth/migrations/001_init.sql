@@ -26,16 +26,20 @@ CREATE INDEX auth_clients_last_used_at ON auth_clients (last_used_at);
 -- fosite keys PKCE sessions by the authorization code signature, so one
 -- signature can appear under two kinds: the key is (kind, signature).
 CREATE TABLE auth_tokens (
-    signature  TEXT    NOT NULL,
-    kind       TEXT    NOT NULL CHECK (kind IN ('code', 'access', 'refresh', 'pkce')),
-    request_id TEXT    NOT NULL,
+    signature   TEXT    NOT NULL,
+    kind        TEXT    NOT NULL CHECK (kind IN ('code', 'access', 'refresh', 'pkce')),
+    request_id  TEXT    NOT NULL,
     -- NULL until the session is bound to a user.
-    user_id    TEXT,
-    client_id  TEXT    NOT NULL,
-    data       BLOB    NOT NULL,
-    expires_at INTEGER NOT NULL,
-    active     INTEGER NOT NULL DEFAULT 1,
-    created_at INTEGER NOT NULL,
+    user_id     TEXT,
+    client_id   TEXT    NOT NULL,
+    data        BLOB    NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    active      INTEGER NOT NULL DEFAULT 1,
+    -- Refresh rows only: an inactive token presented before this time is
+    -- claimed again (the grace window, set at its first rotation and never
+    -- extended). NULL when the token is not graced; revocation clears it.
+    grace_until INTEGER,
+    created_at  INTEGER NOT NULL,
     PRIMARY KEY (kind, signature)
 ) STRICT;
 

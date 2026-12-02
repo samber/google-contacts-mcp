@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -105,12 +106,23 @@ func postToken(t *testing.T, srv *httptest.Server, form url.Values, basic *basic
 func postForm(t *testing.T, srv *httptest.Server, path string, form url.Values, basic *basicAuth) tokenReply {
 	t.Helper()
 
+	r, err := sendForm(srv, path, form, basic)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return r
+}
+
+// sendForm is postForm without the test: it returns the transport failure,
+// so a goroutine other than the test's can send.
+func sendForm(srv *httptest.Server, path string, form url.Values, basic *basicAuth) (tokenReply, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+path, strings.NewReader(form.Encode()))
 	if err != nil {
-		t.Fatalf("request %s: %v", path, err)
+		return tokenReply{}, fmt.Errorf("request %s: %w", path, err)
 	}
 
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -121,14 +133,14 @@ func postForm(t *testing.T, srv *httptest.Server, path string, form url.Values, 
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("POST %s: %v", path, err)
+		return tokenReply{}, fmt.Errorf("POST %s: %w", path, err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
 	out, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read %s answer: %v", path, err)
+		return tokenReply{}, fmt.Errorf("read %s answer: %w", path, err)
 	}
 
 	var doc map[string]any
@@ -137,7 +149,7 @@ func postForm(t *testing.T, srv *httptest.Server, path string, form url.Values, 
 		doc = nil
 	}
 
-	return tokenReply{status: resp.StatusCode, doc: doc, raw: string(out)}
+	return tokenReply{status: resp.StatusCode, doc: doc, raw: string(out)}, nil
 }
 
 // codeForm is an authorization code request for clientID carrying a code no

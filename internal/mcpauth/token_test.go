@@ -234,8 +234,10 @@ func TestVerifier_StoreFailureIsServerError(t *testing.T) {
 	}
 }
 
-// TestToken_RefreshReuseLogged checks that a reused refresh token is logged
-// at warn as a revoked family, naming the client and never a token.
+// TestToken_RefreshReuseLogged checks the logs of a refresh token sent again.
+// Within its grace window it works, logged at info. Once its family has moved
+// on it is a reuse, logged at warn as a revoked family naming the client.
+// Neither record carries a token.
 func TestToken_RefreshReuseLogged(t *testing.T) {
 	t.Parallel()
 
@@ -245,6 +247,21 @@ func TestToken_RefreshReuseLogged(t *testing.T) {
 	form := refreshForm(refresh)
 	if a := env.post(t, tokenPath, form); a.status != http.StatusOK {
 		t.Fatalf("first refresh = %d %s, want 200", a.status, a.raw)
+	}
+
+	retry := env.post(t, tokenPath, form)
+	next, _ := retry.doc[fieldRefreshToken].(string)
+
+	if retry.status != http.StatusOK || next == "" {
+		t.Fatalf("retry inside the grace window = %d %s, want 200 with tokens", retry.status, retry.raw)
+	}
+
+	wantRecord(t, env.logs, slog.LevelInfo, func(r conformance.LogRecord) bool {
+		return strings.Contains(r.Message, "grace window") && !r.Contains(refresh) && !r.Contains(next)
+	})
+
+	if a := env.post(t, tokenPath, refreshForm(next)); a.status != http.StatusOK {
+		t.Fatalf("refresh with the retry's token = %d %s, want 200", a.status, a.raw)
 	}
 
 	env.post(t, tokenPath, form).wantError(t, http.StatusBadRequest, "invalid_grant")

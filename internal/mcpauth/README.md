@@ -16,7 +16,7 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](../../docs
 - Client keys: RSA 2048-4096, EC P-256, at most 20.
 - Client assertions: at most 8 KiB, `sub` equal to `client_id`, `iat` and `nbf` not in the future, `exp` at most 1 h ahead, `aud` the token endpoint URL or the issuer (exact), each `jti` once per client; checked before fosite. A public client sending an assertion or a secret is refused.
 - Fetches (CIMD, `jwks_uri`): SSRF guard, bounded size and time, cached, stale only on outage.
-- Refresh tokens rotate on every use; reuse revokes the family.
+- Refresh tokens rotate on every use. A refresh token presented again within 30 s of its first rotation gets a new pair, and the rest of its family is revoked; later, or once revoked, a reuse revokes the family.
 - Logs carry error classes only above `debug`.
 - Metadata lists revocation signing algorithms whenever `private_key_jwt` is listed.
 
@@ -33,7 +33,9 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](../../docs
 
 - `Config.Issuer` is an origin alone; `Config.Resource` is `Issuer + "/mcp"`, the audience of every token, matched exactly.
 - `Config.RefreshTTL` is required: each refresh token's lifetime. A refresh returns a new pair and retires the previous one.
-- A refresh token sent again after its rotation answers `invalid_grant` and revokes the pair the first use returned: an agent that retries a refresh after a timeout signs the user out.
+- A refresh token sent again within 30 s of its first rotation (an agent retrying after a timeout) gets a new pair. Only the latest pair of a family lives: the pair the first use returned stops working, and its refresh token, never presented, counts as a reuse. A retry never extends the window.
+- A refresh token sent again past that window, or after its family was revoked or moved on, answers `invalid_grant` and revokes the whole family: the user signs in again. A thief replaying a token inside the window revokes the legitimate pair, whose next refresh then revokes the thief's.
+- Each refresh rotates and stores the new pair in one transaction (the store implements fosite's `storage.Transactional`): concurrent refreshes of one family run one after the other and leave one pair, and a failed refresh keeps the presented token.
 - `POST /oauth/revoke` (RFC 7009) authenticates the client as the token endpoint does; either token revokes the whole grant; a failing store answers 503, never a false 200.
 - `Server.Verifier()` goes into go-sdk's `auth.RequireBearerToken` on `/mcp`; `UserID(ctx)` reads the user in the handler.
 - Every token use resolves the token's client again. While the document of a CIMD client that holds tokens is refused or unreachable, `/mcp`, refresh and revoke answer 500 (`server_error`), never 401, so the client keeps its tokens; they work again once the document is valid. A client that holds no token is unknown: 401 `invalid_client`.
@@ -52,4 +54,4 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](../../docs
 
 ## Conformance
 
-`conformance.Run(t, factory)` runs the behavioral suite against the app's own wiring.
+`conformance.Run(t, factory)` runs the behavioral suite against the app's own wiring. The factory opens the store with `opts.Now` as its clock (`mcpauth.OpenStore(db, opts.Now)`): the refresh cases move it past the grace window.
