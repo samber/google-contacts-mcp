@@ -318,7 +318,7 @@ func TestGoogleUpstream_EmailNotVerified(t *testing.T) {
 	e.google.Configure(func(b *googletest.Behavior) { b.EmailVerified = false })
 
 	_, rec, err := e.signIn()
-	e.wantRefused(err, rec, http.StatusForbidden, "E-mail not verified")
+	e.wantRefused(err, rec, http.StatusForbidden, "E-mail not verified", "Verify it in your Google account")
 }
 
 func TestGoogleUpstream_NonceMismatchRefused(t *testing.T) {

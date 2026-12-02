@@ -98,7 +98,8 @@ var (
 	}
 	pageEmailUnverified = &page{
 		status: http.StatusForbidden, Title: "E-mail not verified",
-		Message: "Your Google account e-mail address is not verified.",
+		Message: "Your Google account e-mail address is not verified. Verify it in your Google account, then " +
+			"start again from your assistant.",
 	}
 	pageContactsMissing = &page{
 		status: http.StatusForbidden, Title: "Contacts access missing",
