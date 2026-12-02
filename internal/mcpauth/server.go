@@ -1,0 +1,108 @@
+// Package mcpauth is a shared OAuth 2.1 authorization server for remote MCP servers.
+package mcpauth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/auth"
+)
+
+// MinSecretBytes is the shortest Config.Secret accepted: 32 bytes gives a 256-bit key.
+const MinSecretBytes = 32
+
+// Server is the authorization server; mount it beside the app's /mcp endpoint.
+type Server struct {
+	cfg Config
+	st  *Store
+	up  Upstream
+	log *slog.Logger
+}
+
+// New validates cfg and builds the server.
+func New(cfg Config, st *Store, up Upstream) (*Server, error) {
+	if err := validateIssuer(cfg.Issuer); err != nil {
+		return nil, err
+	}
+
+	if cfg.Scope == "" {
+		return nil, errors.New("mcpauth: scope is required")
+	}
+
+	if len(cfg.Secret) < MinSecretBytes {
+		return nil, fmt.Errorf("mcpauth: secret must be at least %d bytes", MinSecretBytes)
+	}
+
+	if cfg.InsecureAllowLoopbackFetch && !testing.Testing() {
+		return nil, errors.New("mcpauth: InsecureAllowLoopbackFetch is for tests only")
+	}
+
+	if st == nil || up == nil {
+		return nil, errors.New("mcpauth: store and upstream are required")
+	}
+
+	if cfg.Resource == "" {
+		cfg.Resource = cfg.Issuer + pathMCP
+	}
+
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+
+	if cfg.Metrics == nil {
+		cfg.Metrics = noopMetrics{}
+	}
+
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+
+	return &Server{cfg: cfg, st: st, up: up, log: cfg.Logger}, nil
+}
+
+// validateIssuer accepts https, or http on a loopback host.
+func validateIssuer(issuer string) error {
+	u, err := url.Parse(issuer)
+	if err != nil || u.Host == "" || strings.HasSuffix(issuer, "/") {
+		return fmt.Errorf("mcpauth: invalid issuer %q", issuer)
+	}
+
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		switch u.Hostname() {
+		case "localhost", "127.0.0.1", "::1":
+			return nil
+		}
+	}
+
+	return fmt.Errorf("mcpauth: issuer %q must be https or loopback http", issuer)
+}
+
+// Mount registers the discovery handlers on mux.
+func (s *Server) Mount(mux *http.ServeMux) {
+	prm := s.resourceMetadataHandler()
+	mux.HandleFunc("GET "+pathASMetadata, s.serveASMetadata)
+	mux.Handle(pathResourceMetadata, prm)
+	mux.Handle(pathResourceMetadata+pathMCP, prm)
+}
+
+// ResourceMetadataURL is the RFC 9728 URL that 401 answers on the resource point to.
+func (s *Server) ResourceMetadataURL() string {
+	return s.cfg.Issuer + pathResourceMetadata
+}
+
+// Verifier checks bearer tokens presented on the protected resource.
+func (s *Server) Verifier() auth.TokenVerifier {
+	return func(context.Context, string, *http.Request) (*auth.TokenInfo, error) {
+		return nil, auth.ErrInvalidToken
+	}
+}

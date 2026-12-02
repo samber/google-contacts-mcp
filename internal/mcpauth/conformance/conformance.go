@@ -1,0 +1,157 @@
+// Package conformance is the behavioral suite every app of the shared
+// authorization server runs against its own wiring.
+package conformance
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/samber/google-contacts-mcp/internal/mcpauth"
+)
+
+const (
+	testScope  = "conformance"
+	testSecret = "0123456789abcdef0123456789abcdef"
+	// requestTimeout bounds each HTTP call a case makes.
+	requestTimeout = 10 * time.Second
+)
+
+// Factory builds the app under test: an httptest server with the auth server
+// mounted and /mcp guarded by its verifier. It must set Issuer (the server URL)
+// and Resource (Issuer + "/mcp") on opts before calling mcpauth.New.
+type Factory func(t *testing.T, up mcpauth.Upstream, opts mcpauth.Config) *httptest.Server
+
+// Run executes every case against servers built by f.
+func Run(t *testing.T, f Factory) {
+	t.Helper()
+
+	t.Run("Discovery/AuthorizationServerMetadata", func(t *testing.T) { caseASMetadata(t, f) })
+	t.Run("Discovery/ProtectedResourceBothPaths", func(t *testing.T) { caseResourceMetadata(t, f) })
+	t.Run("Discovery/UnauthenticatedMCPChallenge", func(t *testing.T) { caseMCPChallenge(t, f) })
+}
+
+func baseConfig() mcpauth.Config {
+	return mcpauth.Config{
+		Scope:         testScope,
+		ScopeSentence: "use the conformance product",
+		RefreshTTL:    24 * time.Hour,
+		EnableDCR:     true,
+		Secret:        []byte(testSecret),
+		Branding:      mcpauth.Branding{ProductName: "Conformance"},
+	}
+}
+
+func newServer(t *testing.T, f Factory) *httptest.Server {
+	t.Helper()
+
+	return f(t, NewFakeUpstream("user-1"), baseConfig())
+}
+
+func get(t *testing.T, url string) (*http.Response, []byte) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatalf("request %s: %v", url, err)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", url, err)
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read %s: %v", url, err)
+	}
+
+	return resp, body
+}
+
+func getJSON(t *testing.T, url string) map[string]any {
+	t.Helper()
+
+	resp, body := get(t, url) //nolint:bodyclose // get closes the body
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s = %d, body %s", url, resp.StatusCode, body)
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("decode %s: %v", url, err)
+	}
+
+	return doc
+}
+
+func caseASMetadata(t *testing.T, f Factory) {
+	t.Helper()
+
+	srv := newServer(t, f)
+	doc := getJSON(t, srv.URL+"/.well-known/oauth-authorization-server")
+
+	algs := []any{"RS256", "PS256", "ES256"}
+	want := map[string]any{
+		"issuer":                                                srv.URL,
+		"authorization_endpoint":                                srv.URL + "/oauth/authorize",
+		"token_endpoint":                                        srv.URL + "/oauth/token",
+		"registration_endpoint":                                 srv.URL + "/oauth/register",
+		"revocation_endpoint":                                   srv.URL + "/oauth/revoke",
+		"code_challenge_methods_supported":                      []any{"S256"},
+		"token_endpoint_auth_methods_supported":                 []any{"none", "private_key_jwt"},
+		"token_endpoint_auth_signing_alg_values_supported":      algs,
+		"revocation_endpoint_auth_signing_alg_values_supported": algs,
+		"authorization_response_iss_parameter_supported":        true,
+		"client_id_metadata_document_supported":                 true,
+	}
+
+	for key, w := range want {
+		if got := doc[key]; !reflect.DeepEqual(got, w) {
+			t.Errorf("%s = %v, want %v", key, got, w)
+		}
+	}
+}
+
+func caseResourceMetadata(t *testing.T, f Factory) {
+	t.Helper()
+
+	srv := newServer(t, f)
+
+	root := getJSON(t, srv.URL+"/.well-known/oauth-protected-resource")
+	mcp := getJSON(t, srv.URL+"/.well-known/oauth-protected-resource/mcp")
+
+	if !reflect.DeepEqual(root, mcp) {
+		t.Errorf("metadata differs between paths: %v vs %v", root, mcp)
+	}
+
+	if got, want := root["resource"], srv.URL+"/mcp"; got != want {
+		t.Errorf("resource = %v, want %v", got, want)
+	}
+}
+
+func caseMCPChallenge(t *testing.T, f Factory) {
+	t.Helper()
+
+	srv := newServer(t, f)
+
+	resp, _ := get(t, srv.URL+"/mcp") //nolint:bodyclose // get closes the body
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+
+	want := `Bearer resource_metadata="` + srv.URL + `/.well-known/oauth-protected-resource"`
+	if got := resp.Header.Get("WWW-Authenticate"); got != want {
+		t.Errorf("WWW-Authenticate = %q, want %q", got, want)
+	}
+}
