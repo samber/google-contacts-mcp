@@ -274,21 +274,34 @@ func TestToken_RefreshAudienceExact(t *testing.T) {
 	}
 }
 
-// TestRevoke_StoreFailureIsUnavailable checks that a revocation the store
-// cannot carry out answers 503 (RFC 7009 section 2.2.1), not the 200 that
-// tells the client its token is gone.
+// TestRevoke_StoreFailureIsUnavailable checks that a revocation the server
+// cannot carry out answers as such, never with the 200 that tells the client
+// its token is gone: a failing token store answers 503 (RFC 7009 section
+// 2.2.1), a failing client store server_error, never invalid_client.
 func TestRevoke_StoreFailureIsUnavailable(t *testing.T) {
 	t.Parallel()
 
-	env := newFlowEnv(t, finishAs("user-1"))
-	access, _ := env.signIn(t)
+	for table, want := range map[string]struct {
+		status int
+		code   string
+	}{
+		"auth_tokens":  {status: http.StatusServiceUnavailable, code: "temporarily_unavailable"},
+		"auth_clients": {status: http.StatusInternalServerError, code: "server_error"},
+	} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
 
-	if _, err := env.db.ExecContext(t.Context(), `DROP TABLE auth_tokens`); err != nil {
-		t.Fatalf("drop table: %v", err)
+			env := newFlowEnv(t, finishAs("user-1"))
+			access, _ := env.signIn(t)
+
+			if _, err := env.db.ExecContext(t.Context(), `DROP TABLE `+table); err != nil {
+				t.Fatalf("drop table: %v", err)
+			}
+
+			env.post(t, revokePath, url.Values{"token": {access}, fieldClientID: {flowClientID}}).
+				wantError(t, want.status, want.code)
+		})
 	}
-
-	env.post(t, revokePath, url.Values{"token": {access}, fieldClientID: {flowClientID}}).
-		wantError(t, http.StatusServiceUnavailable, "temporarily_unavailable")
 }
 
 // TestRevoke_RequiresFormBody checks that a body that is not form-encoded is
