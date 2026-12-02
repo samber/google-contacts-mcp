@@ -1,0 +1,14 @@
+{{/*
+The parts every page shares. Pages are plain HTML with no script, no
+stylesheet and no third-party request.
+*/}}
+{{define "head"}}
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+{{end}}
+
+{{define "header"}}
+<header><strong>{{.Product}}</strong></header>
+{{end}}

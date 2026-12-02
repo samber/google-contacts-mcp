@@ -1,32 +1,122 @@
 package mcpauth
 
-import "net/http"
+import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"time"
+)
 
-// Pending is a sign-in held open between the authorization request and the code.
-// Later tasks add its stored fields; apps use it through the methods below.
+// KindMCP is the kind of an MCP client's sign-in, the only kind that ends in
+// an authorization code.
+const KindMCP = "mcp"
+
+// Pending is a sign-in held open from its start to its end: from the
+// authorization request to the code for an MCP client, from BeginSignIn to
+// the callback for the app's own kinds.
 type Pending struct {
-	appData []byte
+	// ID names the sign-in. During Start it is the state to send upstream,
+	// which the callback receives back. During Finish it is the id an app
+	// step resumes under (Server.Resume).
+	ID string
+	// Kind is KindMCP, or the kind the app passed to BeginSignIn.
+	Kind string
+
+	// form holds the client's authorization request parameters; nil for the
+	// app's own kinds.
+	form url.Values
+	// csrf binds the sign-in to the browser that started it, through a cookie.
+	csrf string
+	// deadline is fixed when the sign-in starts; later steps never extend it.
+	deadline time.Time
+	appData  []byte
 }
 
-// SetAppData stores the app's own data in the pending sign-in, for an app step.
-func (p *Pending) SetAppData(b []byte) { p.appData = b }
+// SetAppData stores the app's own data in the pending sign-in: Start's state
+// for Finish, or an app step's state for its resumption. It is stored as is,
+// so secrets in it are the app's to seal.
+func (p *Pending) SetAppData(b []byte) { p.appData = slices.Clone(b) }
 
-// AppData returns what SetAppData stored.
-func (p *Pending) AppData() []byte { return p.appData }
+// AppData returns what SetAppData, or BeginSignIn, stored.
+func (p *Pending) AppData() []byte { return slices.Clone(p.appData) }
 
 // FinishResult is what an upstream callback returns.
 type FinishResult struct {
-	// UserID is the app's user id once sign-in is complete.
+	// UserID is the app's user id once sign-in is complete. For an MCP
+	// sign-in the server then writes the redirect with the code; Finish may
+	// set headers (cookies) but writes no status or body.
 	UserID string
-	// AppStep is true when the app wrote the response itself and will call
-	// Server.Resume with the user id once its step is done.
+	// AppStep is true when Finish wrote the response itself (an app page) and
+	// will call Server.Resume with the user id once its step is done. The
+	// server keeps the sign-in, with its app data, under Pending.ID.
 	AppStep bool
 }
 
 // Upstream is the app's sign-in with Google, Trakt, Tesla...
 type Upstream interface {
-	// Start redirects the browser to the upstream provider.
+	// Start redirects the browser to the upstream provider, with p.ID as the
+	// state. Nothing it writes reaches the browser before the sign-in is
+	// saved; an error makes the server answer an error page instead.
 	Start(w http.ResponseWriter, r *http.Request, p *Pending) error
-	// Finish handles the upstream callback.
+	// Finish handles the upstream callback once the state and the browser
+	// binding are checked and the upstream sent no error. For a kind other
+	// than KindMCP it writes the whole response; no code is ever issued. An
+	// error ends the sign-in: what Finish wrote is sent (the app's own error
+	// page), or a generic error page when it wrote nothing.
 	Finish(w http.ResponseWriter, r *http.Request, p *Pending) (FinishResult, error)
+}
+
+// responseBuffer holds what an Upstream writes until the server decides what
+// to send: Start's redirect only once the sign-in is saved, so the browser
+// never reaches a callback for a sign-in that does not exist, and Finish's
+// page only once the sign-in ends or is parked as it says.
+type responseBuffer struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func newResponseBuffer() *responseBuffer { return &responseBuffer{header: http.Header{}} }
+
+// Header implements http.ResponseWriter.
+func (b *responseBuffer) Header() http.Header { return b.header }
+
+// WriteHeader implements http.ResponseWriter; the first status wins.
+func (b *responseBuffer) WriteHeader(status int) {
+	if b.status == 0 {
+		b.status = status
+	}
+}
+
+// Write implements http.ResponseWriter.
+func (b *responseBuffer) Write(p []byte) (int, error) {
+	b.WriteHeader(http.StatusOK)
+
+	return b.body.Write(p)
+}
+
+// wrote reports whether a status or a body was written.
+func (b *responseBuffer) wrote() bool { return b.status != 0 }
+
+// copyHeader adds the buffered headers to w's.
+func (b *responseBuffer) copyHeader(w http.ResponseWriter) {
+	for k, vs := range b.header {
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
+	}
+}
+
+// flush sends the buffered answer to w.
+func (b *responseBuffer) flush(w http.ResponseWriter) error {
+	b.copyHeader(w)
+	w.WriteHeader(b.status)
+
+	if _, err := b.body.WriteTo(w); err != nil {
+		return fmt.Errorf("mcpauth: send upstream answer: %w", err)
+	}
+
+	return nil
 }

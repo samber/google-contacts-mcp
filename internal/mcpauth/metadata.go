@@ -10,6 +10,7 @@ import (
 
 const (
 	pathAuthorize        = "/oauth/authorize"
+	pathConsent          = "/oauth/consent"
 	pathToken            = "/oauth/token" //nolint:gosec // endpoint path, not a credential
 	pathRevoke           = "/oauth/revoke"
 	pathRegister         = "/oauth/register"

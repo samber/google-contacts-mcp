@@ -152,7 +152,7 @@ func applyMigration(ctx context.Context, db *sql.DB, version, body string) (err 
 
 // PendingRecord is the stored form of an in-flight authorization step.
 type PendingRecord struct {
-	// Kind names the step the row belongs to.
+	// Kind is the sign-in's kind: KindMCP or one of the app's.
 	Kind string
 	// Data is the package's serialized state.
 	Data []byte

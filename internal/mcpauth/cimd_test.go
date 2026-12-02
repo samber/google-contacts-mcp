@@ -64,11 +64,19 @@ func TestValidateDocument(t *testing.T) {
 		"redirect too long": {func(d *ClientDocument) {
 			d.RedirectURIs = []string{"https://c.example.com/" + strings.Repeat("a", maxRedirectURIBytes)}
 		}, docClassInvalidMetadata},
-		"relative redirect":   {func(d *ClientDocument) { d.RedirectURIs = []string{"/cb"} }, docClassInvalidMetadata},
-		"redirect fragment":   {func(d *ClientDocument) { d.RedirectURIs = []string{"https://client.example.com/cb#x"} }, docClassInvalidMetadata},
-		"secret auth method":  {func(d *ClientDocument) { d.TokenEndpointAuthMethod = secretBasic }, docClassAuthMethod},
-		"key-less pk jwt":     {func(d *ClientDocument) { d.TokenEndpointAuthMethod = AuthMethodPrivateKeyJWT }, docClassInvalidKeys},
-		"name at the maximum": {func(d *ClientDocument) { d.ClientName = strings.Repeat("é", maxClientNameRunes) }, ""},
+		"relative redirect": {func(d *ClientDocument) { d.RedirectURIs = []string{"/cb"} }, docClassInvalidMetadata},
+		"redirect fragment": {func(d *ClientDocument) { d.RedirectURIs = []string{"https://client.example.com/cb#x"} }, docClassInvalidMetadata},
+		// The registration rules of DCR apply to documents too.
+		"javascript redirect":  {func(d *ClientDocument) { d.RedirectURIs = []string{"javascript://x/%0aalert(1)"} }, docClassInvalidMetadata},
+		"search-ms redirect":   {func(d *ClientDocument) { d.RedirectURIs = []string{"search-ms://query"} }, docClassInvalidMetadata},
+		"non-ASCII host":       {func(d *ClientDocument) { d.RedirectURIs = []string{"https://bücher.example/cb"} }, docClassInvalidMetadata},
+		"http off loopback":    {func(d *ClientDocument) { d.RedirectURIs = []string{"http://client.example.com/cb"} }, docClassInvalidMetadata},
+		"userinfo redirect":    {func(d *ClientDocument) { d.RedirectURIs = []string{"https://u:p@client.example.com/cb"} }, docClassInvalidMetadata},
+		"dotless private-use":  {func(d *ClientDocument) { d.RedirectURIs = []string{"cursor://anysphere.cursor-mcp/oauth/callback"} }, ""},
+		"loopback with a port": {func(d *ClientDocument) { d.RedirectURIs = []string{"http://localhost:8080/cb"} }, ""},
+		"secret auth method":   {func(d *ClientDocument) { d.TokenEndpointAuthMethod = secretBasic }, docClassAuthMethod},
+		"key-less pk jwt":      {func(d *ClientDocument) { d.TokenEndpointAuthMethod = AuthMethodPrivateKeyJWT }, docClassInvalidKeys},
+		"name at the maximum":  {func(d *ClientDocument) { d.ClientName = strings.Repeat("é", maxClientNameRunes) }, ""},
 	}
 
 	for name, tt := range tests {

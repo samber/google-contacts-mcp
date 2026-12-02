@@ -22,7 +22,14 @@ import (
 	"github.com/samber/google-contacts-mcp/internal/mcpauth"
 )
 
+// CallbackPath is where the fake upstream sends the browser back: the
+// upstream callback every server under test serves (Config.CallbackPath).
+const CallbackPath = "/oauth/upstream/callback"
+
 const (
+	// fakeUpstreamCode is the code the fake upstream hands back; its Finish
+	// never reads it.
+	fakeUpstreamCode = "fake-upstream-code"
 	// hostLocalhost is the second name of a ClientHost, so a case can name
 	// another host than the IP literal on the same server.
 	hostLocalhost = "localhost"
@@ -42,8 +49,12 @@ func NewFakeUpstream(userID string) *FakeUpstream {
 	return &FakeUpstream{userID: userID}
 }
 
-// Start implements mcpauth.Upstream; the fake has no provider page to visit.
-func (f *FakeUpstream) Start(http.ResponseWriter, *http.Request, *mcpauth.Pending) error {
+// Start implements mcpauth.Upstream: it sends the browser straight back to
+// the callback, as a provider that signs the user in at once.
+func (f *FakeUpstream) Start(w http.ResponseWriter, r *http.Request, p *mcpauth.Pending) error {
+	q := url.Values{"state": {p.ID}, "code": {fakeUpstreamCode}}
+	http.Redirect(w, r, CallbackPath+"?"+q.Encode(), http.StatusSeeOther)
+
 	return nil
 }
 

@@ -553,6 +553,10 @@ func (f *fositeStore) GetClient(ctx context.Context, id string) (fosite.Client, 
 		return &providerClient{Client: a.client, assertionAlg: a.alg}, nil
 	}
 
+	if a, ok := ctx.Value(authorizeClientKey{}).(authorizeClient); ok && a.clientID == id {
+		return &providerClient{Client: a.client, approvedRedirect: a.redirect}, nil
+	}
+
 	resolved, err := f.clients.GetClient(ctx, id)
 	if err != nil {
 		return nil, err
@@ -607,9 +611,25 @@ type providerClient struct {
 	// assertionAlg is the header alg of the assertion being verified; empty
 	// outside a token request that carries one.
 	assertionAlg string
+	// approvedRedirect is the redirect URI the authorization endpoint matched
+	// to a registered one; empty outside an authorization request.
+	approvedRedirect string
 }
 
 var _ fosite.OpenIDConnectClient = (*providerClient)(nil)
+
+// GetRedirectURIs implements fosite.Client. fosite matches redirect URIs as
+// exact strings, and ignores the port of IP literals only; the URI the
+// authorization endpoint already matched (host without case, any port on
+// localhost) is added for that one request.
+func (c *providerClient) GetRedirectURIs() []string {
+	uris := c.Client.GetRedirectURIs()
+	if c.approvedRedirect == "" || slices.Contains(uris, c.approvedRedirect) {
+		return uris
+	}
+
+	return append(slices.Clip(uris), c.approvedRedirect)
+}
 
 // GetTokenEndpointAuthSigningAlgorithm implements fosite.OpenIDConnectClient.
 // fosite requires the assertion's alg to equal this value exactly, so a

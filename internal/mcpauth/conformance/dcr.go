@@ -291,6 +291,8 @@ func caseDCRRedirectRules(t *testing.T, f Factory) {
 		"blob:https://client.example.com/id",
 		"about:blank",
 		"JavaScript:alert(1)",
+		"ms-msdt:/id",
+		"search-ms://query",
 		"1app://x",                 // not a valid RFC 3986 scheme
 		"com.example.app:callback", // opaque, no host or path
 		"/relative",

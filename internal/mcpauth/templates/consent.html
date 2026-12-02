@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+{{template "head" .}}
+<title>Connect {{.Product}}</title>
+</head>
+<body>
+{{template "header" .}}
+<main>
+<h1>Connect {{.Product}}</h1>
+<p><strong>{{.Data.ClientName}}</strong> wants access to {{.Product}}.</p>
+{{if .Data.ScopeSentence}}<p>It will be able to {{.Data.ScopeSentence}}.</p>{{end}}
+<p>You will be sent back to <strong>{{.Data.RedirectTo}}</strong>.</p>
+<form method="post" action="{{.Data.Action}}">
+<input type="hidden" name="pending" value="{{.Data.Pending}}">
+<input type="hidden" name="csrf" value="{{.Data.CSRF}}">
+<button type="submit" name="action" value="approve">Allow</button>
+<button type="submit" name="action" value="deny">Deny</button>
+</form>
+<p>Only continue if you started this from {{.Data.ClientName}}.</p>
+</main>
+</body>
+</html>

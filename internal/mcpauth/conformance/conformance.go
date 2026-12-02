@@ -24,7 +24,8 @@ const (
 
 // Factory builds the app under test: an httptest server with the auth server
 // mounted and /mcp guarded by its verifier. It must set Issuer (the server URL)
-// and Resource (Issuer + "/mcp") on opts before calling mcpauth.New.
+// and Resource (Issuer + "/mcp") on opts before calling mcpauth.New, and keep
+// opts.CallbackPath, where the fake upstream sends the browser back.
 type Factory func(t *testing.T, up mcpauth.Upstream, opts mcpauth.Config) *httptest.Server
 
 // Run executes every case against servers built by f.
@@ -62,6 +63,23 @@ func Run(t *testing.T, f Factory) {
 	t.Run("Assertion/CIMDClientJWKSURI", func(t *testing.T) { caseAssertionCIMDClientJWKSURI(t, f) })
 	t.Run("ClientAuth/PublicClientSendingSecret", func(t *testing.T) { casePublicClientSendingSecret(t, f) })
 	t.Run("ClientAuth/AssertionRequired", func(t *testing.T) { caseAssertionRequired(t, f) })
+
+	t.Run("Authorize/StateTooLong", func(t *testing.T) { caseStateTooLong(t, f) })
+	t.Run("Authorize/ParamTooLong", func(t *testing.T) { caseParamTooLong(t, f) })
+	t.Run("Authorize/RepeatedParam", func(t *testing.T) { caseRepeatedParam(t, f) })
+	t.Run("Authorize/ResourceRepeatedFiveTimes", func(t *testing.T) { caseResourceRepeatedFiveTimes(t, f) })
+	t.Run("Authorize/NoScopeGetsProductScope", func(t *testing.T) { caseNoScopeGetsProductScope(t, f) })
+	t.Run("Authorize/UnknownScopesIgnored", func(t *testing.T) { caseUnknownScopesIgnored(t, f) })
+	t.Run("Authorize/NoResourceGetsMCPAudience", func(t *testing.T) { caseNoResourceGetsMCPAudience(t, f) })
+	t.Run("Authorize/WrongResourceInvalidTarget", func(t *testing.T) { caseWrongResourceInvalidTarget(t, f) })
+	t.Run("Authorize/PKCERequired", func(t *testing.T) { casePKCERequired(t, f) })
+	t.Run("Authorize/PlainPKCERefused", func(t *testing.T) { casePlainPKCERefused(t, f) })
+	t.Run("Authorize/RedirectHostCaseInsensitive", func(t *testing.T) { caseRedirectHostCaseInsensitive(t, f) })
+	t.Run("Authorize/LoopbackAnyPort", func(t *testing.T) { caseLoopbackAnyPort(t, f) })
+	t.Run("Authorize/NonASCIIRedirectHostRefused", func(t *testing.T) { caseNonASCIIRedirectHostRefused(t, f) })
+	t.Run("Authorize/IssParameterPresent", func(t *testing.T) { caseIssParameterPresent(t, f) })
+	t.Run("Authorize/CSRFCookieRequired", func(t *testing.T) { caseCSRFCookieRequired(t, f) })
+	t.Run("Authorize/UnknownClientNeverRedirects", func(t *testing.T) { caseUnknownClientNeverRedirects(t, f) })
 }
 
 func baseConfig() mcpauth.Config {
@@ -70,6 +88,7 @@ func baseConfig() mcpauth.Config {
 		ScopeSentence: "use the conformance product",
 		RefreshTTL:    24 * time.Hour,
 		EnableDCR:     true,
+		CallbackPath:  CallbackPath,
 		Secret:        []byte(testSecret),
 		Branding:      mcpauth.Branding{ProductName: "Conformance"},
 	}

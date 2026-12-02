@@ -7,9 +7,13 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"html/template"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"path"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +50,11 @@ type Server struct {
 	keys *jwksFetcher
 	// registrations is the global budget of registration requests.
 	registrations *bucket
+	// pendings is the global budget of new pending sign-ins, which are
+	// written without authentication.
+	pendings *bucket
+	// pages holds the consent and error page templates.
+	pages *template.Template
 	// provider serves the token endpoint; fosite is the same value as its
 	// concrete type, whose DefaultClientAuthenticationStrategy
 	// authenticateClient delegates to.
@@ -81,6 +90,11 @@ func New(cfg Config, st *Store, up Upstream) (*Server, error) {
 
 	st.SetScope(cfg.Scope)
 
+	pages, err := parseTemplates()
+	if err != nil {
+		return nil, err
+	}
+
 	// Documents and key sets get a guard each, so each has its own fetch budget.
 	guard := guardOptions{allowLoopback: cfg.InsecureAllowLoopbackFetch, rootCAs: cfg.InsecureFetchRootCAs}
 	docs := newCIMDFetcher(newGuardedClient(guard, cfg.Now), cfg.Now)
@@ -91,6 +105,8 @@ func New(cfg Config, st *Store, up Upstream) (*Server, error) {
 		keys:    newJWKSFetcher(newGuardedClient(guard, cfg.Now), cfg.Logger, cfg.Metrics, cfg.Now),
 
 		registrations: newBucket(clientCreateRate, clientCreateBurst),
+		pendings:      newBucket(pendingRate, pendingBurst),
+		pages:         pages,
 	}
 
 	if err := s.buildProvider(); err != nil {
@@ -166,6 +182,10 @@ func validateConfig(cfg *Config) error {
 		return errors.New("mcpauth: scope is required")
 	}
 
+	if err := validateCallbackPath(cfg.CallbackPath); err != nil {
+		return err
+	}
+
 	if len(cfg.Secret) < MinSecretBytes {
 		return fmt.Errorf("mcpauth: secret must be at least %d bytes", MinSecretBytes)
 	}
@@ -176,6 +196,24 @@ func validateConfig(cfg *Config) error {
 
 	if cfg.InsecureFetchRootCAs != nil && !testing.Testing() {
 		return errors.New("mcpauth: InsecureFetchRootCAs is for tests only")
+	}
+
+	return nil
+}
+
+// callbackPathRe is the shape of Config.CallbackPath: a path under /oauth/
+// (cookiePath), without the pattern syntax of http.ServeMux.
+var callbackPathRe = regexp.MustCompile(`^/oauth/[A-Za-z0-9._~/-]+$`)
+
+// validateCallbackPath accepts a clean path under cookiePath that none of
+// the server's own routes uses: the sign-in's binding cookie reaches it.
+func validateCallbackPath(p string) error {
+	if !callbackPathRe.MatchString(p) || path.Clean(p) != p {
+		return fmt.Errorf("mcpauth: callback path %q must be a clean path under %s/", p, cookiePath)
+	}
+
+	if slices.Contains([]string{pathAuthorize, pathConsent, pathToken, pathRevoke, pathRegister}, p) {
+		return fmt.Errorf("mcpauth: callback path %q is one of the server's own paths", p)
 	}
 
 	return nil
@@ -201,12 +239,16 @@ func validateIssuer(issuer string) error {
 	return fmt.Errorf("mcpauth: issuer %q must be https or loopback http", issuer)
 }
 
-// Mount registers the discovery, token and registration handlers on mux.
+// Mount registers the discovery, authorization, upstream callback, token and
+// registration handlers on mux.
 func (s *Server) Mount(mux *http.ServeMux) {
 	prm := s.resourceMetadataHandler()
 	mux.HandleFunc("GET "+pathASMetadata, s.serveASMetadata)
 	mux.Handle(pathResourceMetadata, prm)
 	mux.Handle(pathResourceMetadata+pathMCP, prm)
+	mux.HandleFunc("GET "+pathAuthorize, s.serveAuthorize)
+	mux.HandleFunc("POST "+pathConsent, s.serveConsent)
+	mux.HandleFunc("GET "+s.cfg.CallbackPath, s.serveCallback)
 	mux.HandleFunc("POST "+pathToken, s.serveToken)
 
 	if s.cfg.EnableDCR {

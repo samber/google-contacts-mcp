@@ -20,6 +20,11 @@ const (
 	// which the never-used purge then removes.
 	clientCreateRate  rate.Limit = 5
 	clientCreateBurst int        = 20
+	// pendingRate and pendingBurst bound how fast unauthenticated callers can
+	// make this server write pending sign-in rows. Each real sign-in needs
+	// one, so 20 per second with a burst of 100 is far above real load.
+	pendingRate  rate.Limit = 20
+	pendingBurst int        = 100
 	// headerRetryAfter tells a refused caller when to try again.
 	headerRetryAfter = "Retry-After"
 )

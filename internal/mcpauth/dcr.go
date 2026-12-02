@@ -42,10 +42,20 @@ var loopbackHosts = []string{"127.0.0.1", "localhost", "::1"}
 
 // activeContentSchemes are never accepted as private-use redirect schemes:
 // browsers and the OS run or render them instead of handing the response to
-// an app. Any other valid scheme is allowed, with or without a dot, because
-// real agents register dotless ones (cursor://); PKCE S256 still protects
-// the code if another app claims the scheme.
-var activeContentSchemes = []string{"javascript", "data", "file", "vbscript", "blob", "about"}
+// an app (ms-msdt and search-ms start Windows tools). Any other valid scheme
+// is allowed, with or without a dot, because real agents register dotless
+// ones (cursor://); PKCE S256 still protects the code if another app claims
+// the scheme.
+var activeContentSchemes = []string{"javascript", "data", "file", "vbscript", "blob", "about", "ms-msdt", "search-ms"}
+
+// Refusals of checkRedirectURI. Their texts are fixed and sent to clients as
+// registration error descriptions.
+var (
+	errRedirectTooLong     = fmt.Errorf("each redirect_uri must be at most %d bytes", maxRedirectURIBytes)
+	errRedirectNotAbsolute = errors.New("each redirect_uri must be an absolute URI without fragment")
+	errRedirectNotAllowed  = errors.New("each redirect_uri must use https, http on a loopback host, or a " +
+		"private-use scheme (RFC 8252 section 7.1) with a host or path, an ASCII host, and no userinfo")
+)
 
 // registrationRequest holds the RFC 7591 fields this server reads.
 type registrationRequest struct {
@@ -232,23 +242,33 @@ func validateRedirectURIs(uris []string) (code, desc string) {
 	}
 
 	for _, ru := range uris {
-		if len(ru) > maxRedirectURIBytes {
-			return errInvalidRedirectURI, fmt.Sprintf("each redirect_uri must be at most %d bytes", maxRedirectURIBytes)
-		}
-
-		u, err := url.Parse(ru)
-		if err != nil || !u.IsAbs() || u.Fragment != "" || strings.Contains(ru, "#") {
-			return errInvalidRedirectURI, "each redirect_uri must be an absolute URI without fragment"
-		}
-
-		if !isAllowedRedirect(u) {
-			return errInvalidRedirectURI,
-				"each redirect_uri must use https, http on a loopback host, or a private-use scheme " +
-					"(RFC 8252 section 7.1) with a host or path, an ASCII host, and no userinfo"
+		if _, err := checkRedirectURI(ru); err != nil {
+			return errInvalidRedirectURI, err.Error()
 		}
 	}
 
 	return "", ""
+}
+
+// checkRedirectURI applies the redirect URI rules of registration to raw and
+// returns it parsed. Registered (DCR), published (CIMD) and requested
+// (authorization) redirect URIs all go through it, so no client can be sent
+// to a URI registration refuses.
+func checkRedirectURI(raw string) (*url.URL, error) {
+	if len(raw) > maxRedirectURIBytes {
+		return nil, errRedirectTooLong
+	}
+
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || u.Fragment != "" || strings.Contains(raw, "#") {
+		return nil, errRedirectNotAbsolute
+	}
+
+	if !isAllowedRedirect(u) {
+		return nil, errRedirectNotAllowed
+	}
+
+	return u, nil
 }
 
 // isAllowedRedirect reports whether u may receive an authorization response:
@@ -284,14 +304,20 @@ func isPrivateUseRedirect(u *url.URL) bool {
 		u.Opaque == "" && (u.Host != "" || u.Path != "")
 }
 
-// redirectDisplayHost names where a redirect leads, for people: the host, or
-// the scheme for a private-use URI that has none.
+// redirectDisplayHost names where a redirect leads, for people: the host of
+// an http(s) URI, scheme://host of a private-use one, whose scheme names the
+// app as much as its host does, or the scheme alone when it has no host.
 func redirectDisplayHost(u *url.URL) string {
-	if host := u.Hostname(); host != "" {
-		return host
-	}
+	host := u.Hostname()
 
-	return u.Scheme
+	switch {
+	case u.Scheme == schemeHTTPS || u.Scheme == schemeHTTP:
+		return host
+	case host != "":
+		return u.Scheme + "://" + host
+	default:
+		return u.Scheme
+	}
 }
 
 func (s *Server) writeRegistrationError(w http.ResponseWriter, req *http.Request, code, desc string) {

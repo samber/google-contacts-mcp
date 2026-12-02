@@ -116,6 +116,8 @@ func newResolverEnv(t *testing.T, loopback bool, alsoTrusted ...*conformance.Cli
 		Logger:  env.logs.Logger(),
 		Metrics: env.metrics,
 		Now:     env.clock.now,
+		// CallbackPath is required; no case here reaches it.
+		CallbackPath: conformance.CallbackPath,
 	}
 	env.host.Trust(&cfg)
 

@@ -89,6 +89,8 @@ func newAuthEnv(t *testing.T) *authEnv {
 		Secret:   []byte(strings.Repeat("k", mcpauth.MinSecretBytes)),
 		Logger:   env.logs.Logger(),
 		Metrics:  env.metrics,
+		// CallbackPath is required; no case here reaches it.
+		CallbackPath: conformance.CallbackPath,
 	}
 	env.host.Trust(&cfg)
 

@@ -68,7 +68,9 @@ func newDCREnv(t *testing.T) *dcrEnv {
 		Secret:    []byte(strings.Repeat("k", mcpauth.MinSecretBytes)),
 		EnableDCR: true,
 		Logger:    env.logs.Logger(),
-		Now:       env.clock.now,
+		// CallbackPath is required; no case here reaches it.
+		CallbackPath: conformance.CallbackPath,
+		Now:          env.clock.now,
 	}, env.store, conformance.NewFakeUpstream("u"))
 	if err != nil {
 		t.Fatalf("New: %v", err)

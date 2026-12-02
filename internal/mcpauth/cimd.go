@@ -156,13 +156,8 @@ func validateDocumentFields(doc *ClientDocument) error {
 	}
 
 	for _, r := range doc.RedirectURIs {
-		if len(r) > maxRedirectURIBytes {
-			return fmt.Errorf("mcpauth: client metadata: a redirect_uri is longer than %d bytes", maxRedirectURIBytes)
-		}
-
-		u, err := url.Parse(r)
-		if err != nil || !u.IsAbs() || u.Fragment != "" || strings.Contains(r, "#") {
-			return fmt.Errorf("mcpauth: client metadata: redirect_uri %q is not an absolute URI without fragment", r)
+		if _, err := checkRedirectURI(r); err != nil {
+			return fmt.Errorf("mcpauth: client metadata: redirect_uri %q: %w", r, err)
 		}
 	}
 

@@ -20,6 +20,10 @@ type Config struct {
 	RefreshTTL time.Duration
 	// EnableDCR turns on POST /oauth/register.
 	EnableDCR bool
+	// CallbackPath is the path of the upstream callback, such as
+	// /oauth/google/callback. It must sit under /oauth/, where the sign-in
+	// cookie is sent.
+	CallbackPath string
 	// Branding styles the consent and error pages.
 	Branding Branding
 	// Secret is the key material for signed cookies and state; at least MinSecretBytes.
