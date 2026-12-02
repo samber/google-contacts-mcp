@@ -33,6 +33,7 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](../../docs
 
 - `Config.Issuer` is an origin alone; `Config.Resource` is `Issuer + "/mcp"`, the audience of every token, matched exactly.
 - `Config.RefreshTTL` is required: each refresh token's lifetime. A refresh returns a new pair and retires the previous one.
+- Tokens are opaque and HMAC-signed with a key derived (HKDF) from `Config.Secret`. `Config.RotatedSecrets` lists earlier secrets, newest first, each at least `MinSecretBytes`: tokens they signed still verify, and a refresh returns a pair signed with `Secret`. Keep an old secret listed until the tokens it signed expire (`RefreshTTL`); removing it signs their users out.
 - A refresh token sent again within 30 s of its first rotation (an agent retrying after a timeout) gets a new pair. Only the latest pair of a family lives: the pair the first use returned stops working, and its refresh token, never presented, counts as a reuse. A retry never extends the window.
 - A refresh token sent again past that window, or after its family was revoked or moved on, answers `invalid_grant` and revokes the whole family: the user signs in again. A thief replaying a token inside the window revokes the legitimate pair, whose next refresh then revokes the thief's.
 - Each refresh rotates and stores the new pair in one transaction (the store implements fosite's `storage.Transactional`): concurrent refreshes of one family run one after the other and leave one pair, and a failed refresh keeps the presented token.
@@ -51,6 +52,11 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](../../docs
 - An answer an `Upstream` writes (redirect, app step page) gets the same headers, except those it set itself.
 - The client name is the client's claim: bidi controls, zero-width and other format characters are dropped, stacked marks capped, length cut to 80 characters. The redirect host, in ASCII (punycode), stands in its own box: it is what tells an impostor apart.
 - `Config.PageTemplates` adds the app's own pages (one `*.html` each, defining `title` and `main`); `Server.RenderPage` renders them in the layout with the same headers.
+
+## Metrics
+
+- `Config.Metrics` receives `ClientAuth(result)`, `KeySetFetch(result)`, `DocumentRefused(reason)` and `Grant(kind)`; nil selects a no-op. Every label value comes from a fixed set of the package.
+- `Grant(kind)` counts token responses; `kind` is the grant type: `GrantAuthorizationCode` (`authorization_code`) or `GrantRefreshToken` (`refresh_token`).
 
 ## Conformance
 

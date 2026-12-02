@@ -331,6 +331,45 @@ func TestGoogleUpstream_NonceMismatchRefused(t *testing.T) {
 	e.wantRefused(err, rec, http.StatusBadGateway, "Google sign-in failed")
 }
 
+// TestGoogleUpstream_IDTokenRefused: a token response without an ID token,
+// or with one issued to another client or by another issuer, ends in the
+// failed-sign-in page and stores no user. The log names the ID token check.
+func TestGoogleUpstream_IDTokenRefused(t *testing.T) {
+	t.Parallel()
+
+	const (
+		logMissing  = "google returned no id token"
+		logRejected = "google id token rejected"
+	)
+
+	cases := map[string]struct {
+		configure func(b *googletest.Behavior)
+		log       string
+	}{
+		"no id token": {func(b *googletest.Behavior) { b.NoIDToken = true }, logMissing},
+		"foreign audience": {
+			func(b *googletest.Behavior) { b.Audience = "other-client.apps.googleusercontent.com" }, logRejected,
+		},
+		"foreign issuer": {func(b *googletest.Behavior) { b.Issuer = "https://accounts.example.com" }, logRejected},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newEnv(t)
+			e.google.Configure(tc.configure)
+
+			_, rec, err := e.signIn()
+			e.wantRefused(err, rec, http.StatusBadGateway, "Google sign-in failed")
+
+			if !strings.Contains(e.logs.String(), tc.log) {
+				t.Errorf("logs lack %q: %s", tc.log, e.logs)
+			}
+		})
+	}
+}
+
 func TestGoogleUpstream_NoRefreshTokenRefused(t *testing.T) {
 	t.Parallel()
 

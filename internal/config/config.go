@@ -398,11 +398,10 @@ func validateRates(cfg Config) []error {
 	return errs
 }
 
-// parseHTTPSURL requires an absolute https URL, or http on a loopback host.
-// flagName names the offending flag in errors.
-// parseBaseURL accepts an origin alone, with at most a trailing slash: the
-// base URL is the OAuth issuer, to which every endpoint path is appended, and
-// the authorization server refuses an issuer with a path, query or fragment.
+// parseBaseURL accepts what parseHTTPSURL accepts, as an origin alone with at
+// most a trailing slash: the base URL is the OAuth issuer, to which every
+// endpoint path is appended, and the authorization server refuses an issuer
+// with a path, query or fragment.
 func parseBaseURL(raw string) (*url.URL, error) {
 	u, err := parseHTTPSURL(flagBaseURL, raw)
 	if err != nil {
@@ -417,6 +416,8 @@ func parseBaseURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// parseHTTPSURL requires an absolute https URL, or http on a loopback host.
+// flagName names the offending flag in errors.
 func parseHTTPSURL(flagName, raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {

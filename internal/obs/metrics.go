@@ -16,8 +16,8 @@ import (
 
 const (
 	// namespace prefixes every metric name, so they group under one prefix
-	// in a shared Prometheus.
-	namespace = "gcmcp"
+	// in a shared Prometheus; each MCP server uses <product>_mcp.
+	namespace = "google_contacts_mcp"
 
 	// Label names; spec §12 forbids any user or client label.
 	labelTool   = "tool"
@@ -38,7 +38,7 @@ type Metrics struct {
 	googleCalls      *prometheus.CounterVec
 	googleDuration   *prometheus.HistogramVec
 	rateLimited      *prometheus.CounterVec
-	grants           prometheus.Counter
+	grants           *prometheus.CounterVec
 	clientAuth       *prometheus.CounterVec
 	keySetFetches    *prometheus.CounterVec
 	documentsRefused *prometheus.CounterVec
@@ -78,11 +78,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name:      "rate_limited_total",
 			Help:      "Tool calls refused by a rate limit, by kind (read, write, google).",
 		}, []string{labelKind}),
-		grants: prometheus.NewCounter(prometheus.CounterOpts{
+		grants: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "oauth_grants_total",
-			Help:      "Access tokens issued to MCP clients, by code exchange or refresh.",
-		}),
+			Help:      "Access tokens issued to MCP clients, by grant type.",
+		}, []string{labelKind}),
 		clientAuth: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "oauth_client_auth_total",
@@ -171,13 +171,14 @@ func (a authMetrics) DocumentRefused(reason string) {
 	a.m.documentsRefused.WithLabelValues(reason).Inc()
 }
 
-// Grant implements mcpauth.Metrics.
-func (a authMetrics) Grant() {
+// Grant implements mcpauth.Metrics; kind is the grant type,
+// mcpauth.GrantAuthorizationCode or mcpauth.GrantRefreshToken.
+func (a authMetrics) Grant(kind string) {
 	if a.m == nil {
 		return
 	}
 
-	a.m.grants.Inc()
+	a.m.grants.WithLabelValues(kind).Inc()
 }
 
 // GoogleHook returns the People API call hook: it counts the call and

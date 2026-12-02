@@ -281,11 +281,11 @@ func TestToolLog_RateLimitedAndMetrics(t *testing.T) {
 		labels map[string]string
 		want   float64
 	}{
-		{"gcmcp_tool_calls_total", map[string]string{"tool": toolCreateContactGroup, keyStatus: "ok"}, 1},
-		{"gcmcp_tool_calls_total", map[string]string{"tool": toolCreateContactGroup, keyStatus: "rate_limited"}, 1},
-		{"gcmcp_tool_calls_total", map[string]string{"tool": "get_contact", keyStatus: "rate_limited"}, 1},
-		{"gcmcp_rate_limited_total", map[string]string{"kind": "write"}, 1},
-		{"gcmcp_rate_limited_total", map[string]string{"kind": "google"}, 1},
+		{"google_contacts_mcp_tool_calls_total", map[string]string{"tool": toolCreateContactGroup, keyStatus: "ok"}, 1},
+		{"google_contacts_mcp_tool_calls_total", map[string]string{"tool": toolCreateContactGroup, keyStatus: "rate_limited"}, 1},
+		{"google_contacts_mcp_tool_calls_total", map[string]string{"tool": "get_contact", keyStatus: "rate_limited"}, 1},
+		{"google_contacts_mcp_rate_limited_total", map[string]string{"kind": "write"}, 1},
+		{"google_contacts_mcp_rate_limited_total", map[string]string{"kind": "google"}, 1},
 	}
 	for _, c := range checks {
 		if got := metricValue(t, reg, c.name, c.labels); got != c.want {
@@ -293,7 +293,7 @@ func TestToolLog_RateLimitedAndMetrics(t *testing.T) {
 		}
 	}
 
-	if n := testutil.CollectAndCount(reg, "gcmcp_tool_call_duration_seconds"); n == 0 {
+	if n := testutil.CollectAndCount(reg, "google_contacts_mcp_tool_call_duration_seconds"); n == 0 {
 		t.Error("no tool latency histogram")
 	}
 }

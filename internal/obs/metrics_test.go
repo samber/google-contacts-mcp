@@ -2,16 +2,23 @@ package obs
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/samber/google-contacts-mcp/internal/mcpauth"
 )
 
-// metricPrefix is the required prefix of every metric name.
-const metricPrefix = "gcmcp_"
+const (
+	// metricPrefix is the required prefix of every metric name.
+	metricPrefix = "google_contacts_mcp_"
+	// grantsMetric is the full name of the grants counter.
+	grantsMetric = metricPrefix + "oauth_grants_total"
+)
 
 func exercise(m *Metrics) {
 	m.ToolCall("search_contacts", "ok", 30*time.Millisecond)
@@ -19,7 +26,9 @@ func exercise(m *Metrics) {
 	m.RateLimited("write")
 
 	auth := m.Auth()
-	auth.Grant()
+	auth.Grant(mcpauth.GrantAuthorizationCode)
+	auth.Grant(mcpauth.GrantRefreshToken)
+	auth.Grant(mcpauth.GrantRefreshToken)
 	auth.ClientAuth("document_unusable")
 	auth.KeySetFetch("stale")
 	auth.DocumentRefused("status_404")
@@ -88,10 +97,6 @@ func TestMetrics_Values(t *testing.T) {
 		t.Errorf("rate limited = %v, want 1", got)
 	}
 
-	if got := testutil.ToFloat64(m.grants); got != 1 {
-		t.Errorf("grants = %v, want 1", got)
-	}
-
 	if got := testutil.ToFloat64(m.clientAuth.WithLabelValues("document_unusable")); got != 1 {
 		t.Errorf("client auth document_unusable = %v, want 1", got)
 	}
@@ -102,6 +107,45 @@ func TestMetrics_Values(t *testing.T) {
 
 	if got := testutil.ToFloat64(m.documentsRefused.WithLabelValues("status_404")); got != 1 {
 		t.Errorf("documents refused status_404 = %v, want 1", got)
+	}
+}
+
+// TestMetrics_GrantKind: the grants counter carries the grant type of each
+// token response in its kind label.
+func TestMetrics_GrantKind(t *testing.T) {
+	t.Parallel()
+
+	reg := prometheus.NewRegistry()
+	exercise(NewMetrics(reg))
+
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+
+	got := map[string]float64{}
+
+	for _, f := range families {
+		if f.GetName() != grantsMetric {
+			continue
+		}
+
+		for _, metric := range f.GetMetric() {
+			kind := "(none)"
+
+			for _, l := range metric.GetLabel() {
+				if l.GetName() == "kind" {
+					kind = l.GetValue()
+				}
+			}
+
+			got[kind] += metric.GetCounter().GetValue()
+		}
+	}
+
+	want := map[string]float64{mcpauth.GrantAuthorizationCode: 1, mcpauth.GrantRefreshToken: 2}
+	if !maps.Equal(got, want) {
+		t.Errorf("%s by kind = %v, want %v", grantsMetric, got, want)
 	}
 }
 

@@ -63,10 +63,12 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// fosite issues the two grants it was composed with only, so the label is
+	// one of them.
+	grant := grantLabel(r.PostForm.Get(paramGrantType))
 	s.log.InfoContext(ctx, "mcpauth: token issued",
-		slog.String("grant_type", grantLabel(r.PostForm.Get(paramGrantType))),
-		slog.String("client_id", ar.GetClient().GetID()))
-	s.cfg.Metrics.Grant()
+		slog.String("grant_type", grant), slog.String("client_id", ar.GetClient().GetID()))
+	s.cfg.Metrics.Grant(grant)
 
 	s.provider.WriteAccessResponse(ctx, w, ar, resp)
 }
@@ -87,7 +89,7 @@ func (s *Server) logTokenError(ctx context.Context, r *http.Request, ar fosite.A
 
 	grant := grantLabel(r.PostForm.Get(paramGrantType))
 
-	if grant == grantRefreshToken {
+	if grant == GrantRefreshToken {
 		switch {
 		case errors.Is(err, fosite.ErrInactiveToken):
 			s.log.WarnContext(ctx, "mcpauth: refresh token reused after rotation or revocation, token family revoked",
@@ -126,7 +128,7 @@ func requesterClientID(ar fosite.AccessRequester) string {
 
 // grantLabel bounds a grant type for logs to the grants this server offers.
 func grantLabel(grant string) string {
-	if grant == grantAuthorizationCode || grant == grantRefreshToken {
+	if grant == GrantAuthorizationCode || grant == GrantRefreshToken {
 		return grant
 	}
 

@@ -20,7 +20,7 @@ Each instance is its own OAuth 2.1 authorization server toward MCP clients, buil
 
 ## Tokens and refresh
 
-- Issued tokens are opaque; the database stores only their signatures, keyed with a secret derived from the active encryption key. Access tokens last 1 hour. Unused refresh tokens expire after 180 days.
+- Issued tokens are opaque; the database stores only their signatures, keyed with secrets derived from the encryption keys. Tokens signed before a key rotation keep working while the old key stays listed. Access tokens last 1 hour. Unused refresh tokens expire after 180 days.
 - Refresh tokens rotate on every use. A refresh token presented again within 30 seconds of its first use (an assistant retrying after a lost answer) gets a new pair and retires the pair the first use issued. Past those 30 seconds, or after a revocation, reusing a refresh token revokes the whole family: the user signs in again.
 - `/oauth/revoke` (RFC 7009) revokes the whole grant from either token.
 

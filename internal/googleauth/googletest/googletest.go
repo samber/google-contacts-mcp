@@ -78,6 +78,11 @@ type Behavior struct {
 	// Nonce, when set, replaces the nonce the authorization request sent in
 	// the ID token.
 	Nonce string
+	// NoIDToken leaves the ID token out of the token response.
+	NoIDToken bool
+	// Issuer and Audience, when set, replace the ID token's iss (the fake's
+	// base URL) and aud (ClientID).
+	Issuer, Audience string
 }
 
 // grant is what an authorization code stands for.
@@ -227,8 +232,11 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 		"token_type":   "Bearer",
 		"expires_in":   int(accessTokenLifetime.Seconds()),
 		"scope":        b.Scope,
-		"id_token":     s.idToken(b, nonce),
 	}
+	if !b.NoIDToken {
+		resp["id_token"] = s.idToken(b, nonce)
+	}
+
 	if !b.NoRefreshToken {
 		resp["refresh_token"] = RefreshToken
 	}
@@ -237,9 +245,18 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) idToken(b Behavior, nonce string) string {
+	iss, aud := s.base, ClientID
+	if b.Issuer != "" {
+		iss = b.Issuer
+	}
+
+	if b.Audience != "" {
+		aud = b.Audience
+	}
+
 	now := time.Now()
 	claims := map[string]any{
-		"iss": s.base, "aud": ClientID, "sub": b.Sub,
+		"iss": iss, "aud": aud, "sub": b.Sub,
 		"email": b.Email, "email_verified": b.EmailVerified,
 		"iat": now.Unix(), "exp": now.Add(idTokenLifetime).Unix(),
 	}

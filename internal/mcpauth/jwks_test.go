@@ -219,7 +219,7 @@ func (m *countingMetrics) count(key string) int {
 func (m *countingMetrics) ClientAuth(r string)      { m.add("client_auth/" + r) }
 func (m *countingMetrics) KeySetFetch(r string)     { m.add("key_set_fetch/" + r) }
 func (m *countingMetrics) DocumentRefused(r string) { m.add("document_refused/" + r) }
-func (m *countingMetrics) Grant()                   { m.add("grant") }
+func (m *countingMetrics) Grant(kind string)        { m.add("grant/" + kind) }
 
 // keyHost serves one key set whose answer a test changes between calls.
 type keyHost struct {

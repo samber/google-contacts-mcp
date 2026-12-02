@@ -42,9 +42,6 @@ const (
 	// Real assertions live a few minutes.
 	maxAssertionLifetime = time.Hour
 
-	// grantAuthorizationCode and grantRefreshToken are the only grants a public MCP client needs.
-	grantAuthorizationCode = "authorization_code"
-	grantRefreshToken      = "refresh_token"
 	// responseTypeCode is the only response type: implicit and hybrid flows are not offered.
 	responseTypeCode = "code"
 )
@@ -128,7 +125,7 @@ func (c *Client) GetRedirectURIs() []string { return c.RedirectURIs }
 
 // GetGrantTypes implements fosite.Client.
 func (c *Client) GetGrantTypes() fosite.Arguments {
-	return fosite.Arguments{grantAuthorizationCode, grantRefreshToken}
+	return fosite.Arguments{GrantAuthorizationCode, GrantRefreshToken}
 }
 
 // GetResponseTypes implements fosite.Client.

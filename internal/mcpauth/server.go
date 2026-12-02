@@ -24,7 +24,8 @@ import (
 	"github.com/ory/fosite/compose"
 )
 
-// MinSecretBytes is the shortest Config.Secret accepted: 32 bytes gives a 256-bit key.
+// MinSecretBytes is the shortest Config.Secret, or rotated secret, accepted:
+// 32 bytes gives a 256-bit key.
 const MinSecretBytes = 32
 
 const (
@@ -32,8 +33,9 @@ const (
 	accessTokenTTL = time.Hour
 	// authCodeTTL is the 10-minute maximum RFC 6749 section 4.1.2 recommends.
 	authCodeTTL = 10 * time.Minute
-	// tokenKeyInfo labels the HKDF derivation of fosite's HMAC key from
-	// Config.Secret, so that key differs from any other key derived from it.
+	// tokenKeyInfo labels the HKDF derivation of fosite's HMAC keys from
+	// Config.Secret and Config.RotatedSecrets, so those keys differ from any
+	// other key derived from the same secrets.
 	tokenKeyInfo = "mcpauth fosite hmac" //nolint:gosec // G101: an HKDF label, not a credential
 	// tokenKeyBytes is the key size fosite's HMAC-SHA512/256 strategy requires.
 	tokenKeyBytes = 32
@@ -124,9 +126,22 @@ func New(cfg Config, st *Store, up Upstream) (*Server, error) {
 // refresh grant and PKCE, clients resolved through s.clients and
 // authenticated by authenticateClient.
 func (s *Server) buildProvider() error {
-	key, err := hkdf.Key(sha256.New, s.cfg.Secret, nil, tokenKeyInfo, tokenKeyBytes)
+	key, err := deriveTokenKey(s.cfg.Secret)
 	if err != nil {
-		return fmt.Errorf("mcpauth: derive token key: %w", err)
+		return err
+	}
+
+	// fosite signs with GlobalSecret and verifies with it, then with each
+	// rotated key in order.
+	rotated := make([][]byte, 0, len(s.cfg.RotatedSecrets))
+
+	for _, secret := range s.cfg.RotatedSecrets {
+		k, err := deriveTokenKey(secret)
+		if err != nil {
+			return err
+		}
+
+		rotated = append(rotated, k)
 	}
 
 	tokenURL := s.cfg.Issuer + pathToken
@@ -135,6 +150,7 @@ func (s *Server) buildProvider() error {
 		AuthorizeCodeLifespan:          authCodeTTL,
 		RefreshTokenLifespan:           s.cfg.RefreshTTL,
 		GlobalSecret:                   key,
+		RotatedGlobalSecrets:           rotated,
 		ScopeStrategy:                  fosite.ExactScopeStrategy,
 		EnforcePKCE:                    true,
 		EnablePKCEPlainChallengeMethod: false,
@@ -184,6 +200,17 @@ func (s *Server) buildProvider() error {
 	return nil
 }
 
+// deriveTokenKey derives fosite's HMAC key from a secret of Config.Secret or
+// Config.RotatedSecrets.
+func deriveTokenKey(secret []byte) ([]byte, error) {
+	key, err := hkdf.Key(sha256.New, secret, nil, tokenKeyInfo, tokenKeyBytes)
+	if err != nil {
+		return nil, fmt.Errorf("mcpauth: derive token key: %w", err)
+	}
+
+	return key, nil
+}
+
 // validateConfig refuses a config New cannot serve, and the test hooks
 // outside a test binary. An empty Resource becomes Issuer + "/mcp".
 func validateConfig(cfg *Config) error {
@@ -217,8 +244,8 @@ func validateConfig(cfg *Config) error {
 		return err
 	}
 
-	if len(cfg.Secret) < MinSecretBytes {
-		return fmt.Errorf("mcpauth: secret must be at least %d bytes", MinSecretBytes)
+	if err := validateSecrets(cfg); err != nil {
+		return err
 	}
 
 	if cfg.InsecureAllowLoopbackFetch && !testing.Testing() {
@@ -227,6 +254,22 @@ func validateConfig(cfg *Config) error {
 
 	if cfg.InsecureFetchRootCAs != nil && !testing.Testing() {
 		return errors.New("mcpauth: InsecureFetchRootCAs is for tests only")
+	}
+
+	return nil
+}
+
+// validateSecrets requires Secret and every rotated secret to hold at least
+// MinSecretBytes.
+func validateSecrets(cfg *Config) error {
+	if len(cfg.Secret) < MinSecretBytes {
+		return fmt.Errorf("mcpauth: secret must be at least %d bytes", MinSecretBytes)
+	}
+
+	for i, secret := range cfg.RotatedSecrets {
+		if len(secret) < MinSecretBytes {
+			return fmt.Errorf("mcpauth: rotated secret %d must be at least %d bytes", i, MinSecretBytes)
+		}
 	}
 
 	return nil

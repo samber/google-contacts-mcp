@@ -44,9 +44,14 @@ type Config struct {
 	PageTemplates fs.FS
 	// Secret is the key material for signed cookies and state; at least MinSecretBytes.
 	Secret []byte
+	// RotatedSecrets holds earlier values of Secret, newest first; may be
+	// empty. Tokens signed under one of them still verify, so replacing
+	// Secret signs nobody out while its old value stays listed; new tokens
+	// are always signed with Secret. Each is at least MinSecretBytes.
+	RotatedSecrets [][]byte
 	// Logger receives structured logs; nil selects slog.Default.
 	Logger *slog.Logger
-	// Metrics records client-auth, key-set and document outcomes; nil selects a no-op.
+	// Metrics records client-auth, key-set, document and grant outcomes; nil selects a no-op.
 	Metrics Metrics
 	// Now is the clock; nil selects time.Now.
 	Now func() time.Time
@@ -79,12 +84,21 @@ type Branding struct {
 	LogoSVG []byte
 }
 
+// The grant types the token endpoint serves, the only ones an MCP client
+// needs; Metrics.Grant receives one of them.
+const (
+	GrantAuthorizationCode = "authorization_code"
+	GrantRefreshToken      = "refresh_token"
+)
+
 // Metrics is the recorder the package reports to; the app maps it onto its own registry.
 type Metrics interface {
 	ClientAuth(result string)
 	KeySetFetch(result string)
 	DocumentRefused(reason string)
-	Grant()
+	// Grant records one token response; kind is its grant type,
+	// GrantAuthorizationCode or GrantRefreshToken.
+	Grant(kind string)
 }
 
 // noopMetrics is the default recorder.
@@ -93,4 +107,4 @@ type noopMetrics struct{}
 func (noopMetrics) ClientAuth(string)      {}
 func (noopMetrics) KeySetFetch(string)     {}
 func (noopMetrics) DocumentRefused(string) {}
-func (noopMetrics) Grant()                 {}
+func (noopMetrics) Grant(string)           {}

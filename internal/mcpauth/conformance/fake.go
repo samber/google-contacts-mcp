@@ -393,5 +393,5 @@ func (m *MetricsRecorder) KeySetFetch(result string) { m.add(MetricKeySetFetch, 
 // DocumentRefused implements mcpauth.Metrics.
 func (m *MetricsRecorder) DocumentRefused(reason string) { m.add(MetricDocumentRefused, reason) }
 
-// Grant implements mcpauth.Metrics.
-func (m *MetricsRecorder) Grant() { m.add(MetricGrant, "") }
+// Grant implements mcpauth.Metrics, counting under the grant type.
+func (m *MetricsRecorder) Grant(kind string) { m.add(MetricGrant, kind) }

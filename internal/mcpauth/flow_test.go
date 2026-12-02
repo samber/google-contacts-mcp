@@ -109,6 +109,7 @@ func (u *scriptedUpstream) finishCalls() []finishCall {
 type flowEnv struct {
 	srv  *httptest.Server
 	as   *mcpauth.Server
+	cfg  mcpauth.Config
 	db   *sql.DB
 	logs *conformance.LogRecorder
 	up   *scriptedUpstream
@@ -183,7 +184,7 @@ func newFlowEnv(t *testing.T, finish finishFunc, opts ...func(*mcpauth.Config)) 
 		t.Fatalf("New: %v", err)
 	}
 
-	env.as = as
+	env.as, env.cfg = as, cfg
 	as.Mount(mux)
 	mux.HandleFunc("POST "+stepPath, env.resumeStep)
 	mux.HandleFunc("GET "+loginPath, func(w http.ResponseWriter, r *http.Request) {
@@ -191,8 +192,15 @@ func newFlowEnv(t *testing.T, finish finishFunc, opts ...func(*mcpauth.Config)) 
 			http.Error(w, "sign-in refused", http.StatusInternalServerError)
 		}
 	})
-	// The protected resource names the user the verifier put in the context.
-	mux.Handle(mcpPath, auth.RequireBearerToken(as.Verifier(), &auth.RequireBearerTokenOptions{
+	mux.Handle(mcpPath, protectedResource(as))
+
+	return env
+}
+
+// protectedResource is the test mux's /mcp behind the bearer check of as: it
+// names the user the verifier put in the context.
+func protectedResource(as *mcpauth.Server) http.Handler {
+	return auth.RequireBearerToken(as.Verifier(), &auth.RequireBearerTokenOptions{
 		ResourceMetadataURL: as.ResourceMetadataURL(),
 	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if id, ok := mcpauth.UserID(r.Context()); ok {
@@ -200,9 +208,7 @@ func newFlowEnv(t *testing.T, finish finishFunc, opts ...func(*mcpauth.Config)) 
 		}
 
 		w.WriteHeader(http.StatusOK)
-	})))
-
-	return env
+	}))
 }
 
 // authorizeURL is a valid authorization request of the flow client back to redirect.

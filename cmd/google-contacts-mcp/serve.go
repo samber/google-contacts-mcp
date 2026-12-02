@@ -45,7 +45,7 @@ const (
 	// the 180-day inactivity purge of internal/jobs matches it.
 	refreshTokenTTL = 180 * 24 * time.Hour
 	// authSecretLabel is the HKDF label deriving the authorization server's
-	// secret (token signatures) from the active encryption key.
+	// secrets (token signatures) from the encryption keys.
 	authSecretLabel = "mcpauth-secret" //nolint:gosec // G101: an HKDF label, not a credential
 	// readHeaderTimeout bounds slow-header (Slowloris) clients.
 	readHeaderTimeout = 10 * time.Second
@@ -141,22 +141,24 @@ func authConfig(cfg config.Config, kr *crypto.Keyring, log *slog.Logger, metrics
 		siteURL = cfg.SiteURL.String()
 	}
 
-	// Only the active key signs: rotating the encryption key signs every
-	// user out of their assistant once (docs/self-hosting.md).
-	secret, _ := kr.HMACSecrets(authSecretLabel)
+	// The active key signs; the older keys, in keyring order, still verify the
+	// tokens they signed, so a key rotation signs nobody out while the old
+	// key stays listed (docs/self-hosting.md).
+	secret, rotated := kr.HMACSecrets(authSecretLabel)
 
 	return mcpauth.Config{
-		Issuer:        strings.TrimSuffix(cfg.BaseURL.String(), "/"),
-		Scope:         authScope,
-		ScopeSentence: authScopeSentence,
-		NextStep:      authNextStep,
-		RefreshTTL:    refreshTokenTTL,
-		EnableDCR:     cfg.EnableDCR,
-		CallbackPath:  googleCallbackPath,
-		Branding:      brand.Branding(siteURL),
-		Secret:        secret,
-		Logger:        log,
-		Metrics:       metrics.Auth(),
+		Issuer:         strings.TrimSuffix(cfg.BaseURL.String(), "/"),
+		Scope:          authScope,
+		ScopeSentence:  authScopeSentence,
+		NextStep:       authNextStep,
+		RefreshTTL:     refreshTokenTTL,
+		EnableDCR:      cfg.EnableDCR,
+		CallbackPath:   googleCallbackPath,
+		Branding:       brand.Branding(siteURL),
+		Secret:         secret,
+		RotatedSecrets: rotated,
+		Logger:         log,
+		Metrics:        metrics.Auth(),
 	}
 }
 

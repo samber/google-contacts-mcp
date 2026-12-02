@@ -32,15 +32,19 @@ func TestNewValidation(t *testing.T) {
 		"negative refresh lifetime":  func(c *mcpauth.Config) { c.RefreshTTL = -time.Hour },
 		"empty scope":                func(c *mcpauth.Config) { c.Scope = "" },
 		"short secret":               func(c *mcpauth.Config) { c.Secret = []byte("short") },
-		"no callback path":           func(c *mcpauth.Config) { c.CallbackPath = "" },
-		"callback outside /oauth/":   func(c *mcpauth.Config) { c.CallbackPath = "/google/callback" },
-		"callback on /oauth/":        func(c *mcpauth.Config) { c.CallbackPath = "/oauth/" },
-		"callback not clean":         func(c *mcpauth.Config) { c.CallbackPath = "/oauth/../callback" },
-		"callback with a wildcard":   func(c *mcpauth.Config) { c.CallbackPath = "/oauth/{name}/callback" },
-		"callback with a query":      func(c *mcpauth.Config) { c.CallbackPath = "/oauth/callback?x=1" },
-		"callback on authorize":      func(c *mcpauth.Config) { c.CallbackPath = "/oauth/authorize" },
-		"callback on consent":        func(c *mcpauth.Config) { c.CallbackPath = "/oauth/consent" },
-		"callback on token":          func(c *mcpauth.Config) { c.CallbackPath = "/oauth/token" },
+		"short rotated secret": func(c *mcpauth.Config) {
+			c.RotatedSecrets = [][]byte{[]byte(strings.Repeat("o", 32)), []byte("short")}
+		},
+		"empty rotated secret":     func(c *mcpauth.Config) { c.RotatedSecrets = [][]byte{nil} },
+		"no callback path":         func(c *mcpauth.Config) { c.CallbackPath = "" },
+		"callback outside /oauth/": func(c *mcpauth.Config) { c.CallbackPath = "/google/callback" },
+		"callback on /oauth/":      func(c *mcpauth.Config) { c.CallbackPath = "/oauth/" },
+		"callback not clean":       func(c *mcpauth.Config) { c.CallbackPath = "/oauth/../callback" },
+		"callback with a wildcard": func(c *mcpauth.Config) { c.CallbackPath = "/oauth/{name}/callback" },
+		"callback with a query":    func(c *mcpauth.Config) { c.CallbackPath = "/oauth/callback?x=1" },
+		"callback on authorize":    func(c *mcpauth.Config) { c.CallbackPath = "/oauth/authorize" },
+		"callback on consent":      func(c *mcpauth.Config) { c.CallbackPath = "/oauth/consent" },
+		"callback on token":        func(c *mcpauth.Config) { c.CallbackPath = "/oauth/token" },
 	}
 
 	for name, mutate := range cases {
@@ -59,7 +63,10 @@ func TestNewValidation(t *testing.T) {
 	explicit := good
 	explicit.Resource = good.Issuer + "/mcp"
 
-	for _, cfg := range []mcpauth.Config{good, explicit} {
+	rotated := good
+	rotated.RotatedSecrets = [][]byte{[]byte(strings.Repeat("o", 32)), []byte(strings.Repeat("p", 64))}
+
+	for _, cfg := range []mcpauth.Config{good, explicit, rotated} {
 		if _, err := mcpauth.New(cfg, mcpauth.OpenStore(nil, nil), conformance.NewFakeUpstream("u")); err != nil {
 			t.Fatalf("valid config (resource %q) refused: %v", cfg.Resource, err)
 		}

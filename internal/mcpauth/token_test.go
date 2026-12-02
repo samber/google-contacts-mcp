@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -56,7 +57,14 @@ func (e *flowEnv) signIn(t *testing.T) (string, string) {
 func (e *flowEnv) post(t *testing.T, path string, form url.Values) tokenAnswer {
 	t.Helper()
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.srv.URL+path, strings.NewReader(form.Encode()))
+	return postAt(t, e.srv.URL, path, form)
+}
+
+// postAt sends form to path on the server at base.
+func postAt(t *testing.T, base, path string, form url.Values) tokenAnswer {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+path, strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatalf("request: %v", err)
 	}
@@ -93,7 +101,14 @@ func doTokenRequest(t *testing.T, req *http.Request) tokenAnswer {
 func (e *flowEnv) callMCP(t *testing.T, token string) tokenAnswer {
 	t.Helper()
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, e.srv.URL+mcpPath, nil)
+	return callMCPAt(t, e.srv.URL, token)
+}
+
+// callMCPAt calls /mcp on the server at base with token and returns the answer.
+func callMCPAt(t *testing.T, base, token string) tokenAnswer {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+mcpPath, nil)
 	if err != nil {
 		t.Fatalf("request: %v", err)
 	}
@@ -101,6 +116,45 @@ func (e *flowEnv) callMCP(t *testing.T, token string) tokenAnswer {
 	req.Header.Set("Authorization", "Bearer "+token)
 
 	return doTokenRequest(t, req)
+}
+
+// restart builds the server e's would be after a restart with its config
+// edited by edit, on e's database and issuer, and serves its endpoints and
+// /mcp at a new URL. Tokens of e keep their audience there: only the issuer
+// in the config decides it, never the URL a request reaches.
+func (e *flowEnv) restart(t *testing.T, edit func(*mcpauth.Config)) *httptest.Server {
+	t.Helper()
+
+	cfg := e.cfg
+	edit(&cfg)
+
+	as, err := mcpauth.New(cfg, mcpauth.OpenStore(e.db, nil), e.up)
+	if err != nil {
+		t.Fatalf("New after the restart: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	as.Mount(mux)
+	mux.Handle(mcpPath, protectedResource(as))
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	return srv
+}
+
+// pairOf returns the access and the refresh token of a token answer.
+func pairOf(t *testing.T, a tokenAnswer) (string, string) {
+	t.Helper()
+
+	access, _ := a.doc["access_token"].(string)
+	refresh, _ := a.doc[fieldRefreshToken].(string)
+
+	if a.status != http.StatusOK || access == "" || refresh == "" {
+		t.Fatalf("token answer = %d %s, want tokens", a.status, a.raw)
+	}
+
+	return access, refresh
 }
 
 // editAccessRow rewrites the stored request of every access token row with edit.
@@ -269,6 +323,69 @@ func TestToken_RefreshReuseLogged(t *testing.T) {
 	wantRecord(t, env.logs, slog.LevelWarn, func(r conformance.LogRecord) bool {
 		return r.Attrs["client_id"] == flowClientID && strings.Contains(r.Message, "reuse") && !r.Contains(refresh)
 	})
+}
+
+// TestToken_RotatedSecretKeepsTokens checks a secret rotation. After a
+// restart with a new Secret and the old one in RotatedSecrets, the tokens
+// signed under the old secret still work, and a refresh returns a pair signed
+// with the new one. After a restart with the new Secret alone, the old tokens
+// are refused, without harm to their grant.
+func TestToken_RotatedSecretKeepsTokens(t *testing.T) {
+	t.Parallel()
+
+	newSecret := []byte(strings.Repeat("n", mcpauth.MinSecretBytes))
+
+	env := newFlowEnv(t, finishAs("user-1"))
+	oldSecret := env.cfg.Secret
+	access, refresh := env.signIn(t)
+
+	newOnly := env.restart(t, func(c *mcpauth.Config) { c.Secret = newSecret })
+	if a := callMCPAt(t, newOnly.URL, access); a.status != http.StatusUnauthorized {
+		t.Fatalf("/mcp with an old token and no rotated secret = %d %s, want 401", a.status, a.raw)
+	}
+
+	// fosite finds the token by its signature, then refuses its MAC as a
+	// malformed request.
+	postAt(t, newOnly.URL, tokenPath, refreshForm(refresh)).wantError(t, http.StatusBadRequest, "invalid_request")
+
+	rotated := env.restart(t, func(c *mcpauth.Config) {
+		c.Secret, c.RotatedSecrets = newSecret, [][]byte{oldSecret}
+	})
+	if a := callMCPAt(t, rotated.URL, access); a.status != http.StatusOK || a.header.Get(headerUserID) != "user-1" {
+		t.Fatalf("/mcp with an old token after the rotation = %d %s, want 200 for user-1", a.status, a.raw)
+	}
+
+	nextAccess, nextRefresh := pairOf(t, postAt(t, rotated.URL, tokenPath, refreshForm(refresh)))
+
+	// The server holding the new secret alone accepts the new pair: it is
+	// signed with the new secret.
+	if a := callMCPAt(t, newOnly.URL, nextAccess); a.status != http.StatusOK {
+		t.Fatalf("/mcp with the refreshed token, new secret alone = %d %s, want 200", a.status, a.raw)
+	}
+
+	pairOf(t, postAt(t, newOnly.URL, tokenPath, refreshForm(nextRefresh)))
+}
+
+// TestToken_GrantKindReported checks that every issued grant reaches Metrics
+// with its grant type: a code exchange, then a refresh.
+func TestToken_GrantKindReported(t *testing.T) {
+	t.Parallel()
+
+	metrics := conformance.NewMetricsRecorder()
+	env := newFlowEnv(t, finishAs("user-1"), func(c *mcpauth.Config) { c.Metrics = metrics })
+
+	_, refresh := env.signIn(t)
+	pairOf(t, env.post(t, tokenPath, refreshForm(refresh)))
+
+	for kind, want := range map[string]int{
+		mcpauth.GrantAuthorizationCode: 1,
+		mcpauth.GrantRefreshToken:      1,
+		"":                             0,
+	} {
+		if got := metrics.Count(conformance.MetricGrant, kind); got != want {
+			t.Errorf("grants of kind %q = %d, want %d", kind, got, want)
+		}
+	}
 }
 
 // TestToken_RefreshAudienceExact checks that a refresh carries over only the
