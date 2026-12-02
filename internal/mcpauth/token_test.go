@@ -418,6 +418,25 @@ func TestToken_UnverifiableGrantIsInvalidGrant(t *testing.T) {
 	pairOf(t, env.post(t, tokenPath, refreshForm(refresh)))
 }
 
+// TestToken_NonBase64KeyIsInvalidRequest pins the one exception to the
+// invalid_grant answer: a refresh token carrying a real signature after a
+// key part that is not base64url. fosite reports the decoding error itself,
+// not one of its token errors, so the answer stays invalid_request. Only a
+// tampered token takes this shape, and the real token keeps working.
+func TestToken_NonBase64KeyIsInvalidRequest(t *testing.T) {
+	t.Parallel()
+
+	// nonBase64Key holds characters outside the base64url alphabet.
+	const nonBase64Key = "!!"
+
+	env := newFlowEnv(t, finishAs("user-1"))
+	_, refresh := env.signIn(t)
+	_, signature, _ := strings.Cut(strings.TrimPrefix(refresh, refreshTokenPrefix), ".")
+
+	env.post(t, tokenPath, refreshForm(nonBase64Key+"."+signature)).wantError(t, http.StatusBadRequest, errCodeInvalidRequest)
+	pairOf(t, env.post(t, tokenPath, refreshForm(refresh)))
+}
+
 // TestToken_UnparsableFormRefused checks that a body that does not parse as
 // a form answers 400 invalid_request, logged by class like any refused token
 // request, without quoting the body.
