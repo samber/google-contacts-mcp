@@ -268,6 +268,7 @@ func caseDCRRedirectRules(t *testing.T, f Factory) {
 		"http://localhost/callback",
 		"http://[::1]:9000/callback",
 		"com.cursor.app://x",
+		"cursor://anysphere.cursor-mcp/oauth/callback", // dotless scheme
 		"com.example.app:/callback",
 	}
 	for _, uri := range accepted {
@@ -284,8 +285,13 @@ func caseDCRRedirectRules(t *testing.T, f Factory) {
 		"https://client.example.com/cb#frag",
 		"https://user:pass@client.example.com/cb",
 		"javascript:alert(1)",
-		"cursor://x", // private-use scheme without a dot
-		"myapp://callback",
+		"data:text/html,x",
+		"file:///x",
+		"vbscript:x",
+		"blob:https://client.example.com/id",
+		"about:blank",
+		"JavaScript:alert(1)",
+		"1app://x",                 // not a valid RFC 3986 scheme
 		"com.example.app:callback", // opaque, no host or path
 		"/relative",
 		"",
@@ -299,4 +305,23 @@ func caseDCRRedirectRules(t *testing.T, f Factory) {
 
 	r := register(t, srv, map[string]any{fieldRedirectURIs: []string{}})
 	wantError(t, r, errInvalidRedirectURI)
+}
+
+func caseDCRCursorRegistration(t *testing.T, f Factory) {
+	t.Helper()
+
+	srv := newServer(t, f)
+	r := register(t, srv, map[string]any{
+		fieldRedirectURIs: []string{
+			"https://cursor.com/agents/mcp/oauth/callback",
+			"http://localhost:8787/callback",
+			"cursor://anysphere.cursor-mcp/oauth/callback",
+		},
+		"client_name": "Cursor",
+	})
+	wantStatus(t, r, http.StatusCreated)
+
+	if uris, _ := r.doc[fieldRedirectURIs].([]any); len(uris) != 3 {
+		t.Errorf("redirect_uris = %v, want all three", r.doc[fieldRedirectURIs])
+	}
 }

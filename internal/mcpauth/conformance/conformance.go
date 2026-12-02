@@ -40,6 +40,7 @@ func Run(t *testing.T, f Factory) {
 	t.Run("DCR/PrivateKeyJWTJWKSURI", func(t *testing.T) { caseDCRPrivateKeyJWTJWKSURI(t, f) })
 	t.Run("DCR/ClientSecretRefused", func(t *testing.T) { caseDCRClientSecretRefused(t, f) })
 	t.Run("DCR/Disabled", func(t *testing.T) { caseDCRDisabled(t, f) })
+	t.Run("DCR/CursorRegistration", func(t *testing.T) { caseDCRCursorRegistration(t, f) })
 	t.Run("DCR/RedirectRules", func(t *testing.T) { caseDCRRedirectRules(t, f) })
 }
 

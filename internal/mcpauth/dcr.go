@@ -23,12 +23,6 @@ const (
 	maxRegistrationBody int64 = 64 << 10
 	// schemeHTTP is allowed for redirect URIs on loopback hosts only (RFC 8252 section 7.3).
 	schemeHTTP = "http"
-	// privateUseSchemeDot is the character a private-use scheme must contain:
-	// RFC 8252 section 7.1 requires a reverse domain name such as
-	// "com.example.app". A dotless scheme cannot be javascript, data, file or
-	// any other scheme that browsers or the OS treat as active content, so
-	// the dot rule doubles as the deny-list.
-	privateUseSchemeDot = "."
 
 	// RFC 7591 section 3.2.2 error codes.
 	errInvalidRedirectURI    = "invalid_redirect_uri"
@@ -45,6 +39,13 @@ const (
 // loopbackHosts are the hostnames treated as loopback for http redirect URIs
 // (url.URL.Hostname strips IPv6 brackets).
 var loopbackHosts = []string{"127.0.0.1", "localhost", "::1"}
+
+// activeContentSchemes are never accepted as private-use redirect schemes:
+// browsers and the OS run or render them instead of handing the response to
+// an app. Any other valid scheme is allowed, with or without a dot, because
+// real agents register dotless ones (cursor://); PKCE S256 still protects
+// the code if another app claims the scheme.
+var activeContentSchemes = []string{"javascript", "data", "file", "vbscript", "blob", "about"}
 
 // registrationRequest holds the RFC 7591 fields this server reads.
 type registrationRequest struct {
@@ -242,7 +243,7 @@ func validateRedirectURIs(uris []string) (code, desc string) {
 
 		if !isAllowedRedirect(u) {
 			return errInvalidRedirectURI,
-				"each redirect_uri must use https, http on a loopback host, or a reverse-domain private-use scheme " +
+				"each redirect_uri must use https, http on a loopback host, or a private-use scheme " +
 					"(RFC 8252 section 7.1) with a host or path, an ASCII host, and no userinfo"
 		}
 	}
@@ -273,11 +274,14 @@ func isLoopbackHost(host string) bool {
 	return slices.Contains(loopbackHosts, strings.ToLower(host))
 }
 
-// isPrivateUseRedirect reports whether u uses a reverse-domain private-use
-// scheme and carries a host or a path, as in "com.example.app:/callback". An
-// opaque form ("com.example.app:callback") has neither, so it is refused.
+// isPrivateUseRedirect reports whether u uses a private-use scheme outside
+// activeContentSchemes and carries a host or a path, as in
+// "com.example.app:/callback". An opaque form ("app:callback") has neither,
+// so it is refused. url.Parse has already checked the scheme syntax and
+// lowercased it.
 func isPrivateUseRedirect(u *url.URL) bool {
-	return strings.Contains(u.Scheme, privateUseSchemeDot) && u.Opaque == "" && (u.Host != "" || u.Path != "")
+	return !slices.Contains(activeContentSchemes, strings.ToLower(u.Scheme)) &&
+		u.Opaque == "" && (u.Host != "" || u.Path != "")
 }
 
 // redirectDisplayHost names where a redirect leads, for people: the host, or

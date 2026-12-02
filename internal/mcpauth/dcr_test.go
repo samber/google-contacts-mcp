@@ -251,7 +251,7 @@ func TestDCR_RedirectBounds(t *testing.T) {
 	cases := map[string][]string{
 		"too many":   tooMany,
 		"too long":   {"https://client.example.com/" + strings.Repeat("a", 2<<10)},
-		"bad scheme": {dcrRedirect, "ftp://client.example.com/cb"},
+		"bad scheme": {dcrRedirect, "javascript://client.example.com/cb"},
 	}
 
 	for name, uris := range cases {

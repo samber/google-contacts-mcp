@@ -52,7 +52,7 @@ The yardstick is compatibility: any agent must be able to connect, from hosted a
 - A `none` document that declares keys: keys dropped, client accepted.
 - `token_endpoint_auth_signing_alg` optional: the assertion header `alg` is used when it is in the allow-list (RS256, PS256, ES256).
 - Assertion `aud`: the token endpoint URL or the issuer, exact match.
-- Redirect URIs: `https` on any host; `http` on `127.0.0.1`, `localhost` and `::1` with any port (RFC 8252); private-use schemes containing a dot.
+- Redirect URIs: `https` on any host; `http` on `127.0.0.1`, `localhost` and `::1` with any port (RFC 8252); private-use schemes with or without a dot, except `javascript`, `data`, `file`, `vbscript`, `blob` and `about`; non-ASCII hosts refused.
 - No `scope` parameter: the product's scope is granted. Scopes the server does not know (`openid`, `offline_access`, another product's scope) are ignored, never refused; the token response's `scope` reports what was granted (RFC 6749 §3.3). No `resource` parameter: the token still gets the `<base-url>/mcp` audience.
 - `jwks_uri` on any `https` host (no same-host rule), behind the SSRF guard.
 
