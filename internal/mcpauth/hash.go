@@ -17,7 +17,7 @@ const (
 	// package hashes identically.
 	normalizedPrefix = "MCPAUTH_PREFIX"
 	// hiddenPrefix marks files and directories (.DS_Store, editor folders) that are local
-	// artefacts: they are neither hashed nor copied by the sync script.
+	// artefacts: they are neither hashed nor copied into another repository.
 	hiddenPrefix = "."
 )
 
