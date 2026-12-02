@@ -33,6 +33,8 @@ const (
 	fieldJWKSURI       = "jwks_uri"
 	fieldJWKS          = "jwks"
 	fieldSigningAlg    = "token_endpoint_auth_signing_alg"
+	// fieldKeys holds the keys of a JWK Set (RFC 7517 section 5).
+	fieldKeys = "keys"
 )
 
 // reply is a registration answer whose body has been read and closed.
@@ -165,7 +167,7 @@ func caseDCRPrivateKeyJWTInlineJWKS(t *testing.T, f Factory) {
 	r := register(t, srv, map[string]any{
 		fieldRedirectURIs: []string{dcrRedirect},
 		fieldAuthMethod:   methodPrivateKeyJW,
-		fieldJWKS: map[string]any{"keys": []any{
+		fieldJWKS: map[string]any{fieldKeys: []any{
 			publicJWK(t, ""),    // no use: becomes sig
 			publicJWK(t, "enc"), // not a signature key: dropped
 		}},
@@ -179,7 +181,7 @@ func caseDCRPrivateKeyJWTInlineJWKS(t *testing.T, f Factory) {
 
 	jwks, _ := r.doc[fieldJWKS].(map[string]any)
 
-	keys, _ := jwks["keys"].([]any)
+	keys, _ := jwks[fieldKeys].([]any)
 	if len(keys) != 1 {
 		t.Fatalf("stored keys = %v, want exactly the one signature key", jwks)
 	}
@@ -203,7 +205,7 @@ func caseDCRPrivateKeyJWTJWKSURI(t *testing.T, f Factory) {
 		fieldSigningAlg:   "ES256",
 		fieldJWKSURI:      dcrJWKSURI,
 		// jwks_uri wins over inline keys.
-		fieldJWKS: map[string]any{"keys": []any{publicJWK(t, "sig")}},
+		fieldJWKS: map[string]any{fieldKeys: []any{publicJWK(t, "sig")}},
 	})
 
 	wantStatus(t, r, http.StatusCreated)

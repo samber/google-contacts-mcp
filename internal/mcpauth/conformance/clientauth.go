@@ -189,6 +189,8 @@ type keyClient struct {
 	id  string
 	key crypto.Signer
 	alg jose.SignatureAlgorithm
+	// kid names the key in the assertion header; empty selects testKeyID.
+	kid string
 }
 
 // newECKey returns a fresh P-256 key.
@@ -229,7 +231,7 @@ func keySet(t *testing.T, key crypto.Signer) map[string]any {
 		t.Fatalf("decode key: %v", err)
 	}
 
-	return map[string]any{"keys": []any{jwk}}
+	return map[string]any{fieldKeys: []any{jwk}}
 }
 
 // registerKeyClient registers a private_key_jwt client with key as its inline
@@ -308,7 +310,12 @@ func (c keyClient) claims(t *testing.T, srv *httptest.Server) map[string]any {
 func (c keyClient) sign(t *testing.T, claims map[string]any) string {
 	t.Helper()
 
-	return signWith(t, jose.SigningKey{Algorithm: c.alg, Key: jose.JSONWebKey{Key: c.key, KeyID: testKeyID}}, claims, 0)
+	kid := c.kid
+	if kid == "" {
+		kid = testKeyID
+	}
+
+	return signWith(t, jose.SigningKey{Algorithm: c.alg, Key: jose.JSONWebKey{Key: c.key, KeyID: kid}}, claims, 0)
 }
 
 // signWith signs claims with key; headerPad adds that many bytes in an

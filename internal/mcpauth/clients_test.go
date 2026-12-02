@@ -5,15 +5,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
-	"net/http"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -32,8 +29,6 @@ const (
 	testDSN = "?_pragma=foreign_keys(1)&_pragma=journal_mode(DELETE)&_pragma=busy_timeout(5000)&_txlock=immediate"
 	// documentTTL is how long a document without Cache-Control is cached.
 	documentTTL = time.Hour
-	// documentStaleness is how long past its TTL a document is served during an outage.
-	documentStaleness = 7 * 24 * time.Hour
 	// testRedirect is the redirect URI every test document declares.
 	testRedirect = "http://127.0.0.1/callback"
 	// fieldAuthMethod, fieldJWKS, fieldClientID and fieldRedirectURIs are
@@ -210,17 +205,6 @@ func publicJWK(t *testing.T, key any) map[string]any {
 	return m
 }
 
-func rsaKeySet(t *testing.T, bits int) map[string]any {
-	t.Helper()
-
-	key, err := rsa.GenerateKey(rand.Reader, bits)
-	if err != nil {
-		t.Fatalf("generate RSA key: %v", err)
-	}
-
-	return map[string]any{"keys": []any{publicJWK(t, &key.PublicKey)}}
-}
-
 func ecJWK(t *testing.T, curve elliptic.Curve) map[string]any {
 	t.Helper()
 
@@ -238,130 +222,6 @@ func ecKeySet(t *testing.T, curve elliptic.Curve) map[string]any {
 	return map[string]any{"keys": []any{ecJWK(t, curve)}}
 }
 
-func TestCIMD_InlineJWKSAccepted(t *testing.T) {
-	t.Parallel()
-
-	env := newResolverEnv(t, true)
-	id := env.publish(t, "/inline.json", map[string]any{
-		fieldAuthMethod: mcpauth.AuthMethodPrivateKeyJWT,
-		fieldJWKS:       rsaKeySet(t, 2048),
-	})
-
-	for range 2 {
-		c := env.resolve(t, id)
-
-		if c.GetTokenEndpointAuthMethod() != mcpauth.AuthMethodPrivateKeyJWT || c.IsPublic() || c.JWKSURI != "" {
-			t.Fatalf("client = %+v, want a private_key_jwt client with inline keys", c)
-		}
-
-		if keys := c.GetJSONWebKeys(); keys == nil || len(keys.Keys) != 1 || keys.Keys[0].Use != "sig" {
-			t.Fatalf("keys = %+v, want one normalized signature key", keys)
-		}
-	}
-
-	if n := env.host.Hits("/inline.json"); n != 1 {
-		t.Fatalf("document fetched %d times, want 1 (second lookup cached)", n)
-	}
-}
-
-func TestCIMD_JWKSURIOtherHostAccepted(t *testing.T) {
-	t.Parallel()
-
-	env := newResolverEnv(t, true)
-	keys := conformance.NewFakeClientHost(t)
-	// Another server and another host name than the document's.
-	jwksURI := keys.LocalhostURL("/jwks.json")
-
-	id := env.publish(t, "/client.json", map[string]any{
-		fieldAuthMethod: mcpauth.AuthMethodPrivateKeyJWT,
-		"jwks_uri":      jwksURI,
-	})
-
-	c := env.resolve(t, id)
-	if c.GetJSONWebKeysURI() != jwksURI || c.GetJSONWebKeys() != nil {
-		t.Fatalf("client = %+v, want keys from %s", c, jwksURI)
-	}
-}
-
-func TestCIMD_NoneWithKeysAcceptedKeysDropped(t *testing.T) {
-	t.Parallel()
-
-	env := newResolverEnv(t, true)
-	id := env.publish(t, "/none.json", map[string]any{
-		fieldAuthMethod:                   mcpauth.AuthMethodNone,
-		"token_endpoint_auth_signing_alg": "ES256",
-		fieldJWKS:                         ecKeySet(t, elliptic.P256()),
-		"jwks_uri":                        "https://keys.example.com/jwks.json",
-	})
-
-	for range 2 {
-		c := env.resolve(t, id)
-		if !c.IsPublic() || c.GetTokenEndpointAuthMethod() != mcpauth.AuthMethodNone ||
-			c.GetJSONWebKeys() != nil || c.GetJSONWebKeysURI() != "" || c.GetTokenEndpointAuthSigningAlgorithm() != "" {
-			t.Fatalf("client = %+v, want a public client without keys", c)
-		}
-	}
-}
-
-func TestCIMD_AuthMethodFromSupportedList(t *testing.T) {
-	t.Parallel()
-
-	env := newResolverEnv(t, true)
-	id := env.publish(t, "/list.json", map[string]any{
-		"token_endpoint_auth_methods_supported": []string{mcpauth.AuthMethodNone, mcpauth.AuthMethodPrivateKeyJWT},
-		fieldJWKS:                               ecKeySet(t, elliptic.P256()),
-	})
-
-	if c := env.resolve(t, id); c.GetTokenEndpointAuthMethod() != mcpauth.AuthMethodNone {
-		t.Fatalf("auth method = %q, want none", c.GetTokenEndpointAuthMethod())
-	}
-}
-
-func TestCIMD_SigningAlgOptional(t *testing.T) {
-	t.Parallel()
-
-	env := newResolverEnv(t, true)
-	id := env.publish(t, "/noalg.json", map[string]any{
-		fieldAuthMethod: mcpauth.AuthMethodPrivateKeyJWT,
-		fieldJWKS:       ecKeySet(t, elliptic.P256()),
-	})
-
-	if c := env.resolve(t, id); c.GetTokenEndpointAuthSigningAlgorithm() != "" || c.IsPublic() {
-		t.Fatalf("client = %+v, want private_key_jwt with no fixed alg", c)
-	}
-
-	hs := env.publish(t, "/hs256.json", map[string]any{
-		fieldAuthMethod:                   mcpauth.AuthMethodPrivateKeyJWT,
-		"token_endpoint_auth_signing_alg": "HS256",
-		fieldJWKS:                         ecKeySet(t, elliptic.P256()),
-	})
-	env.refused(t, hs)
-}
-
-func TestCIMD_KeysRefusedInDocuments(t *testing.T) {
-	t.Parallel()
-
-	env := newResolverEnv(t, true)
-
-	tooMany := make([]any, 0, 21)
-	for range 21 {
-		tooMany = append(tooMany, ecJWK(t, elliptic.P256()))
-	}
-
-	for path, jwks := range map[string]map[string]any{
-		"/weak.json":    rsaKeySet(t, 1024),
-		"/p384.json":    ecKeySet(t, elliptic.P384()),
-		"/toomany.json": {"keys": tooMany},
-	} {
-		id := env.publish(t, path, map[string]any{fieldAuthMethod: mcpauth.AuthMethodPrivateKeyJWT, fieldJWKS: jwks})
-		env.refused(t, id)
-	}
-
-	if n := env.metrics.Count(conformance.MetricDocumentRefused, "invalid_keys"); n != 3 {
-		t.Fatalf("refused documents counted %d times, want 3", n)
-	}
-}
-
 // countTokens counts the token rows of a client.
 func countTokens(t *testing.T, db *sql.DB, clientID string) int {
 	t.Helper()
@@ -374,7 +234,11 @@ func countTokens(t *testing.T, db *sql.DB, clientID string) int {
 	return n
 }
 
-func TestCIMD_RefusedDocumentFailsClosedThenRecovers(t *testing.T) {
+// TestClients_RefusedDocumentDropsOnlyTheCache checks, inside the store, what
+// the conformance case CIMD/RefusedDocumentFailsClosedThenRecovers shows from
+// outside: a refused document drops the cached row only, every lookup
+// refetches while it stays refused, and the client's tokens are kept.
+func TestClients_RefusedDocumentDropsOnlyTheCache(t *testing.T) {
 	t.Parallel()
 
 	env := newResolverEnv(t, true)
@@ -421,115 +285,6 @@ func TestCIMD_RefusedDocumentFailsClosedThenRecovers(t *testing.T) {
 
 	if n := countTokens(t, env.db, id); n != 1 {
 		t.Fatalf("client holds %d tokens, want its token kept through the refusal", n)
-	}
-}
-
-func TestCIMD_StaleOnOutageOnly(t *testing.T) {
-	t.Parallel()
-
-	t.Run("outage serves the cached document", func(t *testing.T) {
-		t.Parallel()
-
-		env := newResolverEnv(t, true)
-		id := env.publish(t, "/client.json", map[string]any{"client_name": "Cached"})
-		env.resolve(t, id)
-
-		for _, status := range []int{http.StatusServiceUnavailable, http.StatusInternalServerError, http.StatusTooManyRequests} {
-			env.host.SetStatus("/client.json", status)
-			env.clock.advance(documentTTL)
-
-			if c := env.resolve(t, id); c.Name != "Cached" {
-				t.Fatalf("status %d: client = %+v, want the cached copy", status, c)
-			}
-		}
-
-		env.clock.advance(documentStaleness)
-		env.refused(t, id)
-	})
-
-	for _, status := range []int{http.StatusNotFound, http.StatusGone, http.StatusBadRequest} {
-		t.Run(http.StatusText(status)+" drops the cached document", func(t *testing.T) {
-			t.Parallel()
-
-			env := newResolverEnv(t, true)
-			id := env.publish(t, "/client.json", nil)
-			env.resolve(t, id)
-
-			env.host.SetStatus("/client.json", status)
-			env.clock.advance(documentTTL)
-			env.refused(t, id)
-
-			if env.cached(t, id) {
-				t.Fatal("the withdrawn document is still cached")
-			}
-
-			if n := env.metrics.Count(conformance.MetricDocumentRefused, "status_"+strconv.Itoa(status)); n != 1 {
-				t.Fatalf("refusal counted %d times, want 1", n)
-			}
-
-			// An outage now has nothing cached to fall back on.
-			env.host.SetStatus("/client.json", http.StatusServiceUnavailable)
-			env.refused(t, id)
-
-			env.publish(t, "/client.json", nil)
-			env.resolve(t, id)
-		})
-	}
-}
-
-func TestFetch_LoopbackRefusedWithoutTestFlag(t *testing.T) {
-	t.Parallel()
-
-	env := newResolverEnv(t, false)
-
-	for _, id := range []string{env.host.URL("/client.json"), env.host.LocalhostURL("/client.json")} {
-		env.host.Set("/client.json", []byte(`{"client_id":"`+id+`","redirect_uris":["`+testRedirect+`"]}`))
-		env.refused(t, id)
-	}
-
-	if n := env.host.Hits("/client.json"); n != 0 {
-		t.Fatalf("host saw %d requests, want 0", n)
-	}
-}
-
-func TestLogging_RefusedDocumentNotLogged(t *testing.T) {
-	t.Parallel()
-
-	// refusedMarker sits only in the refused document, as an invalid redirect URI.
-	const refusedMarker = "refused-document-marker-7f3a"
-
-	env := newResolverEnv(t, true)
-	id := env.publish(t, "/client.json", nil)
-	env.resolve(t, id)
-
-	env.publish(t, "/client.json", map[string]any{fieldRedirectURIs: []string{refusedMarker}})
-	env.clock.advance(documentTTL)
-	env.refused(t, id)
-
-	var summary, detail bool
-
-	for _, r := range env.logs.Records() {
-		if r.Level < slog.LevelInfo {
-			detail = detail || r.Contains(refusedMarker)
-
-			continue
-		}
-
-		if r.Contains(refusedMarker) {
-			t.Errorf("record %q at %v quotes the refused document: %v", r.Message, r.Level, r.Attrs)
-		}
-
-		if r.Attrs["client_id"] == id && r.Attrs["reason"] == "invalid_metadata" {
-			summary = true
-		}
-	}
-
-	if !summary {
-		t.Errorf("no record at info or above names the client and the error class: %+v", env.logs.Records())
-	}
-
-	if !detail {
-		t.Error("the debug record lacks the refusal detail, so this test proves nothing")
 	}
 }
 

@@ -96,6 +96,21 @@ func Run(t *testing.T, f Factory) {
 	t.Run("CIMD/RefusedDocumentFailsClosedThenRecovers", func(t *testing.T) {
 		caseCIMDRefusedDocumentFailsClosedThenRecovers(t, f)
 	})
+
+	t.Run("CIMD/InlineJWKSAccepted", func(t *testing.T) { caseCIMDInlineJWKSAccepted(t, f) })
+	t.Run("CIMD/JWKSURIOtherHostAccepted", func(t *testing.T) { caseCIMDJWKSURIOtherHostAccepted(t, f) })
+	t.Run("CIMD/NoneWithKeysAcceptedKeysDropped", func(t *testing.T) { caseCIMDNoneWithKeysAcceptedKeysDropped(t, f) })
+	t.Run("CIMD/AuthMethodFromSupportedList", func(t *testing.T) { caseCIMDAuthMethodFromSupportedList(t, f) })
+	t.Run("CIMD/SigningAlgOptional", func(t *testing.T) { caseCIMDSigningAlgOptional(t, f) })
+	t.Run("CIMD/StaleOnOutageOnly", func(t *testing.T) { caseCIMDStaleOnOutageOnly(t, f) })
+	t.Run("Keys/WeakRSARefused", func(t *testing.T) { caseKeysWeakRSARefused(t, f) })
+	t.Run("Keys/RSAOver4096Refused", func(t *testing.T) { caseKeysRSAOver4096Refused(t, f) })
+	t.Run("Keys/NonP256Refused", func(t *testing.T) { caseKeysNonP256Refused(t, f) })
+	t.Run("Keys/TooManyRefused", func(t *testing.T) { caseKeysTooManyRefused(t, f) })
+	t.Run("Keys/EmptyUseBecomesSig", func(t *testing.T) { caseKeysEmptyUseBecomesSig(t, f) })
+	t.Run("Keys/UnknownKidRefetchThrottled", func(t *testing.T) { caseKeysUnknownKidRefetchThrottled(t, f) })
+	t.Run("Fetch/LoopbackRefusedWithoutTestFlag", func(t *testing.T) { caseFetchLoopbackRefusedWithoutTestFlag(t, f) })
+	t.Run("Logging/RefusedDocumentNotLogged", func(t *testing.T) { caseLoggingRefusedDocumentNotLogged(t, f) })
 }
 
 func baseConfig() mcpauth.Config {
