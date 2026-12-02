@@ -2,6 +2,7 @@ package mcpauth
 
 import (
 	"crypto/x509"
+	"io/fs"
 	"log/slog"
 	"time"
 )
@@ -30,6 +31,12 @@ type Config struct {
 	CallbackPath string
 	// Branding styles the consent and error pages.
 	Branding Branding
+	// PageTemplates holds the app's own pages for Server.RenderPage, one
+	// *.html file each at its root, named by file name. A page defines a
+	// "title" and a "main" template, which the shared layout wraps; it reads
+	// RenderPage's data as .Data and the product's identity as .Brand.
+	// Optional; a name of the package's own pages is refused.
+	PageTemplates fs.FS
 	// Secret is the key material for signed cookies and state; at least MinSecretBytes.
 	Secret []byte
 	// Logger receives structured logs; nil selects slog.Default.
@@ -47,17 +54,23 @@ type Config struct {
 	InsecureFetchRootCAs *x509.CertPool
 }
 
-// Branding carries the product identity shown on the consent and error pages.
+// Branding carries the product identity shown on the consent and error
+// pages, taken from the product's website. Every field is optional.
 type Branding struct {
+	// ProductName heads every page; the issuer's host when empty.
 	ProductName string
-	SiteURL     string
-	PrivacyURL  string
-	TermsURL    string
-	// TokensCSS is the site's design tokens, embedded byte-identical.
+	// SiteURL, PrivacyURL and TermsURL are the website's home, privacy
+	// policy and terms: absolute http(s) URLs the pages link to.
+	SiteURL    string
+	PrivacyURL string
+	TermsURL   string
+	// TokensCSS is the site's design tokens, embedded byte-identical. The
+	// pages read the custom properties the README lists.
 	TokensCSS []byte
-	// FontWOFF2 is the site's text font, served by the authorization server itself.
+	// FontWOFF2 is the site's text font, a variable WOFF2 font with a weight
+	// axis covering 500 to 700, served by the authorization server itself.
 	FontWOFF2 []byte
-	// LogoSVG is the site's logo.
+	// LogoSVG is the site's logo, shown in the header and as the favicon.
 	LogoSVG []byte
 }
 

@@ -109,9 +109,11 @@ func (b *responseBuffer) copyHeader(w http.ResponseWriter) {
 	}
 }
 
-// flush sends the buffered answer to w.
+// flush sends the buffered answer to w, with the pages' security headers
+// the answer did not set itself.
 func (b *responseBuffer) flush(w http.ResponseWriter) error {
 	b.copyHeader(w)
+	setMissingPageHeaders(w.Header())
 	w.WriteHeader(b.status)
 
 	if _, err := b.body.WriteTo(w); err != nil {

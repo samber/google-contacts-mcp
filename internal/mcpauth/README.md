@@ -38,6 +38,17 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](../../docs
 - `Server.Verifier()` goes into go-sdk's `auth.RequireBearerToken` on `/mcp`; `UserID(ctx)` reads the user in the handler.
 - Every token use resolves the token's client again. While the document of a CIMD client that holds tokens is refused or unreachable, `/mcp`, refresh and revoke answer 500 (`server_error`), never 401, so the client keeps its tokens; they work again once the document is valid. A client that holds no token is unknown: 401 `invalid_client`.
 
+## Pages
+
+- Consent, error and app pages share one layout drawn from the product's landing page: header (logo, name), one card, footer (website, privacy policy, terms). Phone first; light and dark from the tokens.
+- `Config.Branding` brings the site's design files: `TokensCSS` (byte-identical `tokens.css`), `FontWOFF2` (variable, weights 500 to 700 at least), `LogoSVG`, the product name and the website, privacy and terms URLs (absolute http(s)). Every field is optional.
+- Served at `/oauth/assets/` with `Cache-Control: immutable` for a year: `pages.css` (the package's stylesheet), `tokens.css`, `font.woff2`, `logo.svg`. Pages reference each with `?v=` and a digest of its content. No third-party URL.
+- `pages.css` reads these tokens: `--desk`, `--card`, `--surface`, `--ink`, `--muted`, `--red`, `--mark`, `--on-mark`, `--mint`, `--on-mint`, `--blue`, `--on-blue`, `--link`, `--line`, `--line-strong`, `--g1` to `--g5`, `--font-text`, `--font-mono`, `--step--1` to `--step-2`, `--space-1` to `--space-6`, `--radius`, `--radius-sm`, `--shadow`, `--shadow-lg`, `--page-width`. A missing token falls back to a neutral default.
+- Security headers: `Content-Security-Policy: default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `nosniff`, `no-store`. No script, no inline style. No `form-action`: Chrome applies it to the redirects after the consent form, which go to the upstream and to the client.
+- An answer an `Upstream` writes (redirect, app step page) gets the same headers, except those it set itself.
+- The client name is the client's claim: bidi controls, zero-width and other format characters are dropped, stacked marks capped, length cut to 80 characters. The redirect host, in ASCII (punycode), stands in its own box: it is what tells an impostor apart.
+- `Config.PageTemplates` adds the app's own pages (one `*.html` each, defining `title` and `main`); `Server.RenderPage` renders them in the layout with the same headers.
+
 ## Conformance
 
 `conformance.Run(t, factory)` runs the behavioral suite against the app's own wiring.

@@ -138,17 +138,22 @@ func (s *Server) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 }
 
 // consentView names the client and where its redirect goes. The name is the
-// client's own (client_name, or a host when it has none).
+// client's own (client_name, or a host when it has none), stripped of what
+// can disguise it; the host when nothing visible is left.
 func (s *Server) consentView(ar fosite.AuthorizeRequester, p *Pending) consentView {
 	to := redirectDisplayHost(ar.GetRedirectURI())
 
-	name := to
-	if pc, ok := ar.GetClient().(*providerClient); ok && pc.Name != "" {
-		name = pc.Name
+	name := ""
+	if pc, ok := ar.GetClient().(*providerClient); ok {
+		name = displayClientName(pc.Name)
+	}
+
+	if name == "" {
+		name = to
 	}
 
 	return consentView{
-		ClientName: name, ScopeSentence: s.cfg.ScopeSentence, RedirectTo: to,
+		ClientName: name, ClientInitial: displayInitial(name), ScopeSentence: s.cfg.ScopeSentence, RedirectTo: to,
 		Action: pathConsent, Pending: p.ID, CSRF: p.csrf,
 	}
 }

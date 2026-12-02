@@ -3,24 +3,34 @@ package mcpauth
 import (
 	"bytes"
 	"embed"
+	"errors"
 	"fmt"
 	"html/template"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"path"
 	"strings"
 	"time"
 )
 
 const (
-	// Template names under templates/.
+	// Template names: each page file defines "title" and "main", which the
+	// "layout" template of templates/layout.html wraps.
+	tmplLayout  = "layout"
 	tmplConsent = "consent.html"
 	tmplError   = "error.html"
+	// pageGlob selects page files, the package's and the app's.
+	pageGlob = "*.html"
 
-	// Security headers of every page. The pages carry no script and must
-	// never be framed: the consent page is a clickjacking target. No
-	// form-action: browsers that apply it to the redirect after a form would
-	// block the consent form's redirect to the upstream and to the client.
-	headerCSP       = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+	// headerCSP is the policy of every page: no script at all, styles,
+	// fonts and images from the server only, never framed (the consent page
+	// is a clickjacking target). No form-action: Chrome applies it to the
+	// redirects that follow a form, and the consent form's answer redirects
+	// to the upstream and to the client, on any host or a private-use scheme.
+	headerCSP = "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' data:; " +
+		"base-uri 'none'; frame-ancestors 'none'"
 	headerNoReferer = "no-referrer"
 	mediaTypeHTML   = "text/html; charset=utf-8"
 
@@ -30,31 +40,144 @@ const (
 	restartOther = "Start the sign-in again."
 )
 
+// pageHeaders are the security headers of every page, and of every answer
+// an Upstream writes unless it set its own: no script, no framing, no
+// caching of a page that carries a sign-in's ids, no Referer.
+var pageHeaders = []struct{ name, value string }{
+	{"Content-Security-Policy", headerCSP},
+	{"X-Frame-Options", "DENY"},
+	{"X-Content-Type-Options", "nosniff"},
+	{"Referrer-Policy", headerNoReferer},
+	{"Cache-Control", cacheControlNoStore},
+}
+
 //go:embed templates/*.html
 var templatesFS embed.FS
 
-func parseTemplates() (*template.Template, error) {
-	t, err := template.ParseFS(templatesFS, "templates/*.html")
+// packagePages are the package's own pages; an app page may not reuse their names.
+var packagePages = []string{tmplConsent, tmplError}
+
+// parsePages parses each page, the package's and app's, over its own copy
+// of the layout, so every page can define "title" and "main".
+func parsePages(app fs.FS) (map[string]*template.Template, error) {
+	layout, err := template.ParseFS(templatesFS, "templates/layout.html")
 	if err != nil {
-		return nil, fmt.Errorf("mcpauth: parse templates: %w", err)
+		return nil, fmt.Errorf("mcpauth: parse layout: %w", err)
+	}
+
+	pages := map[string]*template.Template{}
+
+	for _, name := range packagePages {
+		if pages[name], err = parsePage(layout, templatesFS, "templates/"+name); err != nil {
+			return nil, err
+		}
+	}
+
+	if app == nil {
+		return pages, nil
+	}
+
+	names, err := fs.Glob(app, pageGlob)
+	if err != nil {
+		return nil, fmt.Errorf("mcpauth: list app pages: %w", err)
+	}
+
+	for _, name := range names {
+		if _, taken := pages[name]; taken {
+			return nil, fmt.Errorf("mcpauth: app page %q has the name of one of the package's pages", name)
+		}
+
+		if pages[name], err = parsePage(layout, app, name); err != nil {
+			return nil, err
+		}
+	}
+
+	return pages, nil
+}
+
+// parsePage parses the page file at name of fsys over a copy of layout.
+func parsePage(layout *template.Template, fsys fs.FS, name string) (*template.Template, error) {
+	t, err := layout.Clone()
+	if err != nil {
+		return nil, fmt.Errorf("mcpauth: copy layout for %s: %w", name, err)
+	}
+
+	if _, err := t.ParseFS(fsys, name); err != nil {
+		return nil, fmt.Errorf("mcpauth: parse page %s: %w", name, err)
+	}
+
+	for _, block := range []string{"title", "main"} {
+		if t.Lookup(block) == nil {
+			return nil, fmt.Errorf("mcpauth: page %s defines no %q template", path.Base(name), block)
+		}
 	}
 
 	return t, nil
 }
 
-// pageView is what every template receives: the product name for the
-// shared parts, and the page's own data.
+// pageView is what every template receives: the product's identity for the
+// layout, and the page's own data.
 type pageView struct {
+	Brand brandView
+	Data  any
+}
+
+// brandView is the product's identity as the layout shows it.
+type brandView struct {
 	Product string
-	Data    any
+	// Initial stands in for the logo when the product has none.
+	Initial string
+	// SiteURL, PrivacyURL and TermsURL are the footer's links; empty ones
+	// are left out.
+	SiteURL, PrivacyURL, TermsURL string
+	// The versioned URLs of the assets; empty when the product has none.
+	StylesHref, TokensHref, FontHref, LogoHref string
+}
+
+// newBrandView names the product, after the issuer's host when the
+// branding has no name.
+func newBrandView(issuer string, b Branding, a pageAssets) brandView {
+	product := strings.TrimSpace(b.ProductName)
+	if product == "" {
+		if u, err := url.Parse(issuer); err == nil {
+			product = u.Hostname()
+		}
+	}
+
+	return brandView{
+		Product: product, Initial: displayInitial(product),
+		SiteURL: b.SiteURL, PrivacyURL: b.PrivacyURL, TermsURL: b.TermsURL,
+		StylesHref: a.styles.href(), TokensHref: a.tokens.href(), FontHref: a.font.href(), LogoHref: a.logo.href(),
+	}
+}
+
+// validateBranding accepts empty links or absolute http(s) URLs without
+// userinfo: the footer links to them.
+func validateBranding(b *Branding) error {
+	for name, raw := range map[string]string{"site": b.SiteURL, "privacy": b.PrivacyURL, "terms": b.TermsURL} {
+		if raw == "" {
+			continue
+		}
+
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != schemeHTTPS && u.Scheme != schemeHTTP) || u.Host == "" || u.User != nil {
+			return fmt.Errorf("mcpauth: branding %s URL %q must be an absolute http(s) URL", name, raw)
+		}
+	}
+
+	return nil
 }
 
 // consentView is the data of the consent page.
 type consentView struct {
-	ClientName    string
+	// ClientName is the client's name as displayClientName shows it.
+	ClientName string
+	// ClientInitial stands in for the client's logo; empty for a name
+	// without a letter or digit.
+	ClientInitial string
 	ScopeSentence string
-	// RedirectTo names where the browser goes back to: the host of an http(s)
-	// redirect, scheme://host for a private-use one.
+	// RedirectTo names where the browser goes back to, in ASCII: the host of
+	// an http(s) redirect, scheme://host for a private-use one.
 	RedirectTo string
 	// Action, Pending and CSRF make up the form.
 	Action, Pending, CSRF string
@@ -139,12 +262,22 @@ func (pg *errorPage) forKind(kind string) *errorPage {
 	return &c
 }
 
-// RenderPage renders the page template name with data, in the shared layout
-// and with the pages' security headers. The page is rendered in full before
-// anything is sent, so a template error never sends half a page.
+// errUnknownPage reports a RenderPage call naming no page.
+var errUnknownPage = errors.New("mcpauth: unknown page")
+
+// RenderPage renders the page name, one of the package's or of
+// Config.PageTemplates, with data in the shared layout and with the pages'
+// security headers. The page is rendered in full before anything is sent,
+// so a template error never sends half a page.
 func (s *Server) RenderPage(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
 	var buf bytes.Buffer
-	if err := s.pages.ExecuteTemplate(&buf, name, pageView{Product: s.cfg.Branding.ProductName, Data: data}); err != nil {
+
+	err := errUnknownPage
+	if t, ok := s.pages[name]; ok {
+		err = t.ExecuteTemplate(&buf, tmplLayout, pageView{Brand: s.brand, Data: data})
+	}
+
+	if err != nil {
 		s.log.ErrorContext(r.Context(), "mcpauth: render page", slog.String("template", name), slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 
@@ -168,13 +301,21 @@ func (s *Server) renderError(w http.ResponseWriter, r *http.Request, pg *errorPa
 	s.RenderPage(w, r, pg.status, tmplError, pg)
 }
 
-// setPageHeaders sets the content type and the security headers of a page:
-// no script, no framing, no caching, no Referer.
+// setPageHeaders sets the content type and the security headers of a page.
 func setPageHeaders(h http.Header) {
 	h.Set("Content-Type", mediaTypeHTML)
-	h.Set("Cache-Control", cacheControlNoStore)
-	h.Set("Content-Security-Policy", headerCSP)
-	h.Set("X-Frame-Options", "DENY")
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", headerNoReferer)
+
+	for _, ph := range pageHeaders {
+		h.Set(ph.name, ph.value)
+	}
+}
+
+// setMissingPageHeaders adds each security header of the pages that h does
+// not already carry: an app's answer keeps its own choices.
+func setMissingPageHeaders(h http.Header) {
+	for _, ph := range pageHeaders {
+		if len(h.Values(ph.name)) == 0 {
+			h.Set(ph.name, ph.value)
+		}
+	}
 }

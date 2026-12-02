@@ -52,8 +52,11 @@ type Server struct {
 	// pendings is the global budget of new pending sign-ins, which are
 	// written without authentication.
 	pendings *bucket
-	// pages holds the consent and error page templates.
-	pages *template.Template
+	// pages holds each page, the package's and the app's, by file name.
+	pages map[string]*template.Template
+	// brand is the product's identity on the pages; assets are the files they load.
+	brand  brandView
+	assets pageAssets
 	// provider serves the token endpoint; fosite is the same value as its
 	// concrete type, whose DefaultClientAuthenticationStrategy
 	// authenticateClient delegates to.
@@ -85,10 +88,12 @@ func New(cfg Config, st *Store, up Upstream) (*Server, error) {
 
 	st.SetScope(cfg.Scope)
 
-	pages, err := parseTemplates()
+	pages, err := parsePages(cfg.PageTemplates)
 	if err != nil {
 		return nil, err
 	}
+
+	assets := newPageAssets(cfg.Branding)
 
 	// Documents and key sets get a guard each, so each has its own fetch budget.
 	guard := guardOptions{allowLoopback: cfg.InsecureAllowLoopbackFetch, rootCAs: cfg.InsecureFetchRootCAs}
@@ -102,6 +107,8 @@ func New(cfg Config, st *Store, up Upstream) (*Server, error) {
 		registrations: newBucket(clientCreateRate, clientCreateBurst),
 		pendings:      newBucket(pendingRate, pendingBurst),
 		pages:         pages,
+		brand:         newBrandView(cfg.Issuer, cfg.Branding, assets),
+		assets:        assets,
 	}
 
 	if err := s.buildProvider(); err != nil {
@@ -204,6 +211,10 @@ func validateConfig(cfg *Config) error {
 		return err
 	}
 
+	if err := validateBranding(&cfg.Branding); err != nil {
+		return err
+	}
+
 	if len(cfg.Secret) < MinSecretBytes {
 		return fmt.Errorf("mcpauth: secret must be at least %d bytes", MinSecretBytes)
 	}
@@ -230,7 +241,8 @@ func validateCallbackPath(p string) error {
 		return fmt.Errorf("mcpauth: callback path %q must be a clean path under %s/", p, cookiePath)
 	}
 
-	if slices.Contains([]string{pathAuthorize, pathConsent, pathToken, pathRevoke, pathRegister}, p) {
+	if slices.Contains([]string{pathAuthorize, pathConsent, pathToken, pathRevoke, pathRegister}, p) ||
+		strings.HasPrefix(p+"/", pathAssets) {
 		return fmt.Errorf("mcpauth: callback path %q is one of the server's own paths", p)
 	}
 
@@ -261,7 +273,7 @@ func validateIssuer(issuer string) error {
 }
 
 // Mount registers the discovery, authorization, upstream callback, token,
-// revocation and registration handlers on mux.
+// revocation and registration handlers on mux, and the files the pages load.
 func (s *Server) Mount(mux *http.ServeMux) {
 	prm := s.resourceMetadataHandler()
 	mux.HandleFunc("GET "+pathASMetadata, s.serveASMetadata)
@@ -275,6 +287,10 @@ func (s *Server) Mount(mux *http.ServeMux) {
 
 	if s.cfg.EnableDCR {
 		mux.HandleFunc("POST "+pathRegister, s.serveRegister)
+	}
+
+	for _, a := range s.assets.all() {
+		mux.HandleFunc("GET "+a.path, s.serveAsset(a))
 	}
 }
 

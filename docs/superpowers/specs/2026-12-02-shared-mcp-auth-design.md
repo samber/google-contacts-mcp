@@ -102,7 +102,7 @@ The consent page is the one screen every user sees while connecting an assistant
   - The site's `favicon.svg` as the logo; header and footer that mirror `Header.astro` and `Footer.astro` (logo, product name, links to the privacy policy and terms on `--site-url`).
 - **Layout:** one centered card on the site's background; the client's name and host shown prominently (the host is what lets a user spot an impostor); the scope as one plain sentence from the app; Allow and Deny in the site's button styles; light and dark from the tokens; built for a phone first.
 - **The same layout serves** the error page, and is exposed to the app for its own pages in the sign-in flow (TS's e-mail step).
-- **Page security:** `Content-Security-Policy` with `default-src 'none'`, styles and fonts from the server only, `form-action 'self'`, `frame-ancestors 'none'` (the consent page must never be framed); no script.
+- **Page security:** `Content-Security-Policy` with `default-src 'none'`, styles, fonts and images from the server only, `frame-ancestors 'none'` (the consent page must never be framed); no script. No `form-action`: Chrome applies it to the redirects that follow a form, and the consent form's answer redirects to the upstream and to the client (any host, private-use schemes).
 - **Approval:** before the first switch, screenshots of the consent and error pages (phone and desktop, light and dark) for each product go to the owner next to the landing page; rollout waits for that approval.
 
 ## Storage and switchover

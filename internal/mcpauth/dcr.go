@@ -304,22 +304,6 @@ func isPrivateUseRedirect(u *url.URL) bool {
 		u.Opaque == "" && (u.Host != "" || u.Path != "")
 }
 
-// redirectDisplayHost names where a redirect leads, for people: the host of
-// an http(s) URI, scheme://host of a private-use one, whose scheme names the
-// app as much as its host does, or the scheme alone when it has no host.
-func redirectDisplayHost(u *url.URL) string {
-	host := u.Hostname()
-
-	switch {
-	case u.Scheme == schemeHTTPS || u.Scheme == schemeHTTP:
-		return host
-	case host != "":
-		return u.Scheme + "://" + host
-	default:
-		return u.Scheme
-	}
-}
-
 func (s *Server) writeRegistrationError(w http.ResponseWriter, req *http.Request, code, desc string) {
 	s.writeRegistrationJSON(w, req, http.StatusBadRequest, registrationError{Error: code, Description: desc})
 }
