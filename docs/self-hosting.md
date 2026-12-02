@@ -22,7 +22,7 @@ The server listens on `127.0.0.1:8080`, stores its database in `./data/google-co
 
 Plain `http` is accepted only for `localhost` and `127.0.0.1`. Claude and ChatGPT connect from their own cloud, so they cannot reach a server on your laptop: to try them, expose the server through an HTTPS tunnel and use the tunnel URL as `--base-url`, or deploy it on a server with a public HTTPS address.
 
-No prebuilt binary or Docker image is published today: build with `go install` or `make build` (`CGO_ENABLED=0` works).
+No prebuilt binary or Docker image is published today: build with `go install` or `go build ./cmd/google-contacts-mcp` (`CGO_ENABLED=0` works); `make build` only checks that every package compiles.
 
 ## Commands
 
