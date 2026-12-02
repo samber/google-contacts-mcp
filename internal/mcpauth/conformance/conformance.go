@@ -80,6 +80,8 @@ func Run(t *testing.T, f Factory) {
 	t.Run("Authorize/IssParameterPresent", func(t *testing.T) { caseIssParameterPresent(t, f) })
 	t.Run("Authorize/CSRFCookieRequired", func(t *testing.T) { caseCSRFCookieRequired(t, f) })
 	t.Run("Authorize/UnknownClientNeverRedirects", func(t *testing.T) { caseUnknownClientNeverRedirects(t, f) })
+	t.Run("Authorize/ResponseModeQueryAccepted", func(t *testing.T) { caseResponseModeQueryAccepted(t, f) })
+	t.Run("Authorize/ResponseModeFormPostRefused", func(t *testing.T) { caseResponseModeFormPostRefused(t, f) })
 }
 
 func baseConfig() mcpauth.Config {

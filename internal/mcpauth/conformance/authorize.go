@@ -31,6 +31,7 @@ const (
 	paramChallenge     = "code_challenge"
 	paramMethod        = "code_challenge_method"
 	paramResource      = "resource"
+	paramResponseMode  = "response_mode"
 	paramError         = "error"
 	paramIss           = "iss"
 	pkceS256           = "S256"
@@ -471,6 +472,33 @@ func caseCSRFCookieRequired(t *testing.T, f Factory) {
 
 	stranger := NewBrowser(t, c.srv.URL)
 	wantPage(t, stranger.Follow(upstream), http.StatusBadRequest)
+}
+
+// caseResponseModeQueryAccepted sends response_mode=query, the mode of a
+// code answer anyway: the flow runs to the tokens.
+func caseResponseModeQueryAccepted(t *testing.T, f Factory) {
+	t.Helper()
+
+	c := newFlowClient(t, f)
+	q := c.params()
+	q.Set(paramResponseMode, "query")
+
+	back := c.connect(t, q)
+	wantTokens(t, c.exchange(t, dcrRedirect, back.Get(fieldCode)))
+}
+
+// caseResponseModeFormPostRefused refuses form_post and fragment on the
+// error page: no answer in those modes ever reaches the redirect URI.
+func caseResponseModeFormPostRefused(t *testing.T, f Factory) {
+	t.Helper()
+
+	c := newFlowClient(t, f)
+
+	for _, mode := range []string{"form_post", "fragment"} {
+		q := c.params()
+		q.Set(paramResponseMode, mode)
+		wantPage(t, c.authorize(NewBrowser(t, c.srv.URL), q), http.StatusBadRequest)
+	}
 }
 
 // caseUnknownClientNeverRedirects shows the error page to the user: the

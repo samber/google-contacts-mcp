@@ -616,7 +616,17 @@ type providerClient struct {
 	approvedRedirect string
 }
 
-var _ fosite.OpenIDConnectClient = (*providerClient)(nil)
+var (
+	_ fosite.OpenIDConnectClient = (*providerClient)(nil)
+	_ fosite.ResponseModeClient  = (*providerClient)(nil)
+)
+
+// GetResponseModes implements fosite.ResponseModeClient. fosite refuses any
+// explicit response_mode of a client without it; query is the one mode a
+// code answer uses, so it is the only one listed.
+func (c *providerClient) GetResponseModes() []fosite.ResponseModeType {
+	return []fosite.ResponseModeType{fosite.ResponseModeQuery}
+}
 
 // GetRedirectURIs implements fosite.Client. fosite matches redirect URIs as
 // exact strings, and ignores the port of IP literals only; the URI the
