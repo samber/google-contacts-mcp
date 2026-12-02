@@ -49,8 +49,8 @@ type FinishResult struct {
 	// set headers (cookies) but writes no status or body.
 	UserID string
 	// AppStep is true when Finish wrote the response itself (an app page) and
-	// will call Server.Resume with the user id once its step is done. The
-	// server keeps the sign-in, with its app data, under Pending.ID.
+	// the app will end the sign-in with Server.Resume once its step is done.
+	// The server keeps the sign-in, with its app data, under Pending.ID.
 	AppStep bool
 }
 

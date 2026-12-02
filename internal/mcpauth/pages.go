@@ -87,6 +87,10 @@ var (
 		status: http.StatusBadGateway, Title: "Sign-in failed",
 		Message: "The sign-in could not be completed. " + restartMCP,
 	}
+	pageStepFailed = &errorPage{
+		status: http.StatusBadRequest, Title: "Sign-in not completed",
+		Message: "The sign-in could not be completed. " + restartMCP,
+	}
 	pageDeclined = &errorPage{
 		status: http.StatusForbidden, Title: "Access declined",
 		Message: "You declined access, so nothing was connected. " + restartMCP,

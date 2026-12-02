@@ -408,13 +408,28 @@ func (s *Server) sendAppAnswer(w http.ResponseWriter, r *http.Request, buf *resp
 	s.sendBuffered(w, r, buf)
 }
 
-// Resume ends an MCP sign-in whose Finish ran an app step: it issues the
-// code for userID and redirects to the client. pendingID is the Pending.ID
-// Finish saw. The app's step route must sit under /oauth/, where the
-// sign-in's browser binding is sent. A spent or expired id, another browser
-// or a sign-in of the app's own kind gets an error page and no code.
-func (s *Server) Resume(w http.ResponseWriter, r *http.Request, pendingID, userID string) {
+// Resume ends an MCP sign-in whose Finish ran an app step. It takes the
+// sign-in once, so a second Resume with the same id gets an error page, then
+// hands its parked app data to finish, the app's completion of its step,
+// and issues the code for the user id finish returns, redirecting to the
+// client. An error from finish ends the sign-in on an error page; the
+// sign-in cannot be resumed again.
+//
+// pendingID is the Pending.ID Finish saw. The app's step form carries it in a
+// field and posts to a route under /oauth/, where the sign-in's browser
+// binding cookie is sent. Another browser, a spent or expired id, or a
+// sign-in of the app's own kind gets an error page and finish never runs.
+func (s *Server) Resume(w http.ResponseWriter, r *http.Request, pendingID string,
+	finish func(ctx context.Context, appData []byte) (userID string, err error),
+) {
 	ctx := r.Context()
+
+	if finish == nil {
+		s.log.ErrorContext(ctx, "mcpauth: resume without a finish function")
+		s.renderError(w, r, pageInternal)
+
+		return
+	}
 
 	p, pg := s.takePending(ctx, pendingID, stageApp)
 	if pg != nil {
@@ -436,16 +451,27 @@ func (s *Server) Resume(w http.ResponseWriter, r *http.Request, pendingID, userI
 		return
 	}
 
-	if userID == "" {
-		s.log.ErrorContext(ctx, "mcpauth: resume without a user id")
-		s.renderError(w, r, pageInternal)
+	// The client is checked again before the app acts on its step.
+	ar, pg, err := s.parseAuthorize(ctx, p.form)
+	if pg != nil || err != nil {
+		s.authorizeFailed(w, r, ar, pg, err)
+		return
+	}
+
+	userID, err := finish(ctx, p.AppData())
+	if err != nil {
+		// The app's error can quote its own data: its text goes to debug.
+		s.log.WarnContext(ctx, "mcpauth: app step failed", slog.String("kind", p.Kind))
+		s.log.DebugContext(ctx, "mcpauth: app step failed detail", slog.Any("error", err))
+		s.renderError(w, r, pageStepFailed)
 
 		return
 	}
 
-	ar, pg, err := s.parseAuthorize(ctx, p.form)
-	if pg != nil || err != nil {
-		s.authorizeFailed(w, r, ar, pg, err)
+	if userID == "" {
+		s.log.ErrorContext(ctx, "mcpauth: app step finished without a user id")
+		s.renderError(w, r, pageInternal)
+
 		return
 	}
 

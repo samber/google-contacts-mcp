@@ -104,6 +104,40 @@ type flowEnv struct {
 	db   *sql.DB
 	logs *conformance.LogRecorder
 	up   *scriptedUpstream
+
+	mu sync.Mutex
+	// steps is the app data each Resume handed to the app's finish.
+	steps []string
+}
+
+// errStepRefused is what the app's finish answers to a step form without a user.
+var errStepRefused = errors.New("app step refused")
+
+// resumeStep is the app's step route: it resumes the pending sign-in of the
+// form, recording the parked app data, as the form's user, or refuses the
+// step when the form names none.
+func (e *flowEnv) resumeStep(w http.ResponseWriter, r *http.Request) {
+	user := r.PostFormValue(fieldUser)
+
+	e.as.Resume(w, r, r.PostFormValue(fieldPending), func(_ context.Context, appData []byte) (string, error) {
+		e.mu.Lock()
+		e.steps = append(e.steps, string(appData))
+		e.mu.Unlock()
+
+		if user == "" {
+			return "", errStepRefused
+		}
+
+		return user, nil
+	})
+}
+
+// resumedSteps returns the app data each Resume handed to the app.
+func (e *flowEnv) resumedSteps() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	return slices.Clone(e.steps)
 }
 
 func newFlowEnv(t *testing.T, finish finishFunc, opts ...func(*mcpauth.Config)) *flowEnv {
@@ -142,9 +176,7 @@ func newFlowEnv(t *testing.T, finish finishFunc, opts ...func(*mcpauth.Config)) 
 
 	env.as = as
 	as.Mount(mux)
-	mux.HandleFunc("POST "+stepPath, func(w http.ResponseWriter, r *http.Request) {
-		as.Resume(w, r, r.PostFormValue(fieldPending), r.PostFormValue(fieldUser))
-	})
+	mux.HandleFunc("POST "+stepPath, env.resumeStep)
 	mux.HandleFunc("GET "+loginPath, func(w http.ResponseWriter, r *http.Request) {
 		if err := as.BeginSignIn(w, r, r.URL.Query().Get("kind"), []byte(loginAppData)); err != nil {
 			http.Error(w, "sign-in refused", http.StatusInternalServerError)
@@ -274,6 +306,11 @@ func TestUpstream_AppStepThenResume(t *testing.T) {
 		t.Fatalf("%d codes owned by %s, want 1", n, userID)
 	}
 
+	if steps := env.resumedSteps(); !slices.Equal(steps, []string{appGrant}) {
+		t.Fatalf("app data handed to the app's finish = %q, want [%q]", steps, appGrant)
+	}
+
+	// The sign-in was taken once: a second Resume never reaches the app.
 	wantNoRedirect(t, b.Post(stepPath, resume), http.StatusBadRequest)
 
 	// Another browser cannot resume a step it did not start.
@@ -285,6 +322,52 @@ func TestUpstream_AppStepThenResume(t *testing.T) {
 
 	if n := env.countTokens(t, rowCode, ""); n != 1 {
 		t.Fatalf("%d codes issued, want 1", n)
+	}
+
+	if n := len(env.resumedSteps()); n != 1 {
+		t.Fatalf("the app's finish ran %d times, want 1", n)
+	}
+}
+
+func TestUpstream_ResumeFinishErrorEndsSignIn(t *testing.T) {
+	t.Parallel()
+
+	const (
+		stepMark = "step:"
+		// appGrant is the parked app data; its marker must reach no log.
+		appGrant = "parked-grant-marker-3b7e"
+	)
+
+	env := newFlowEnv(t, func(w http.ResponseWriter, _ *http.Request, p *mcpauth.Pending) (mcpauth.FinishResult, error) {
+		p.SetAppData([]byte(appGrant))
+		writeBody(t, w, stepMark+p.ID)
+
+		return mcpauth.FinishResult{AppStep: true}, nil
+	})
+	b := conformance.NewBrowser(t, env.srv.URL)
+	id := strings.TrimPrefix(env.approve(t, b).Body, stepMark)
+
+	wantNoRedirect(t, b.Post(stepPath, url.Values{fieldPending: {id}}), http.StatusBadRequest)
+	wantNoRedirect(t, b.Post(stepPath, url.Values{fieldPending: {id}, fieldUser: {"user-app"}}), http.StatusBadRequest)
+
+	if steps := env.resumedSteps(); !slices.Equal(steps, []string{appGrant}) {
+		t.Fatalf("app data handed to the app's finish = %q, want it once", steps)
+	}
+
+	if n := env.countTokens(t, rowCode, ""); n != 0 {
+		t.Fatalf("%d codes issued after a refused step, want 0", n)
+	}
+
+	if !slices.ContainsFunc(env.logs.Records(), func(r conformance.LogRecord) bool {
+		return r.Level == slog.LevelWarn && strings.Contains(r.Message, "app step failed")
+	}) {
+		t.Errorf("no warning records the failed app step: %+v", env.logs.Records())
+	}
+
+	for _, r := range env.logs.Records() {
+		if r.Contains(appGrant) {
+			t.Errorf("record %q at %v quotes the parked app data: %v", r.Message, r.Level, r.Attrs)
+		}
 	}
 }
 
@@ -325,6 +408,10 @@ func TestUpstream_NonMCPKindNeverIssuesCode(t *testing.T) {
 	}
 
 	wantNoRedirect(t, b.Post(stepPath, url.Values{fieldPending: {calls[1].id}, fieldUser: {"web-user"}}), http.StatusBadRequest)
+
+	if steps := env.resumedSteps(); len(steps) != 0 {
+		t.Errorf("Resume handed %q to the app for a sign-in of its own kind, want nothing", steps)
+	}
 
 	if !slices.ContainsFunc(env.logs.Records(), func(r conformance.LogRecord) bool {
 		return r.Level == slog.LevelWarn && strings.Contains(r.Message, "resume refused") && r.Attrs["kind"] == kindWebStep
