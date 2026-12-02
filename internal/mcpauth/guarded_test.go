@@ -128,6 +128,11 @@ func TestIsPublicAddr(t *testing.T) {
 		"240.0.0.1":             false,
 		"ff02::1":               false,
 		"2a00:1450:4007:80e::1": true,
+		// IPv4-compatible IPv6 (::/96) embeds an IPv4 address some stacks route.
+		"::7f00:1":    false,
+		"::a9fe:a9fe": false,
+		"::a00:1":     false,
+		"::808:808":   false,
 	}
 
 	for s, want := range tests {

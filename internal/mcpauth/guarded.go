@@ -93,6 +93,7 @@ var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("2002::/16"),       // 6to4 can embed private IPv4
 	netip.MustParsePrefix("2001::/32"),       // Teredo can embed private IPv4
 	netip.MustParsePrefix("::ffff:0:0:0/96"), // IPv4-translated
+	netip.MustParsePrefix("::/96"),           // IPv4-compatible (deprecated) can embed private IPv4
 }
 
 // documentError reports a document (client metadata or key set) answered with
