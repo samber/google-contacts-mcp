@@ -271,16 +271,21 @@ func TestDCR_BadBodies(t *testing.T) {
 
 	env := newDCREnv(t)
 
-	for name, raw := range map[string][]byte{
-		"not json":  []byte("<xml/>"),
-		"too large": []byte(`{fieldClientName:"` + strings.Repeat("a", 65<<10) + `"}`),
+	// Valid JSON over the 64 KiB cap must hit the size branch, not the syntax one.
+	for name, tc := range map[string]struct {
+		raw  []byte
+		desc string
+	}{
+		"not json":  {[]byte("<xml/>"), "request body is not a JSON object"},
+		"too large": {[]byte(`{"` + fieldClientName + `":"` + strings.Repeat("a", 65<<10) + `"}`), "request body too large"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			r := env.post(t, raw)
-			if r.status != http.StatusBadRequest || r.doc["error"] != "invalid_client_metadata" {
-				t.Fatalf("status %d, body %v, want 400 invalid_client_metadata", r.status, r.doc)
+			r := env.post(t, tc.raw)
+			if r.status != http.StatusBadRequest || r.doc["error"] != "invalid_client_metadata" ||
+				r.doc["error_description"] != tc.desc {
+				t.Fatalf("status %d, body %v, want 400 invalid_client_metadata %q", r.status, r.doc, tc.desc)
 			}
 		})
 	}
