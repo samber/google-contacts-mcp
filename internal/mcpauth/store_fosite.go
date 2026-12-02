@@ -305,17 +305,19 @@ func (s *Store) GetClient(ctx context.Context, id string) (fosite.Client, error)
 // ClientAssertionJWTValid implements fosite.ClientManager. It returns
 // fosite.ErrJTIKnown while a row for the jti of the client named by
 // WithAssertionClient is live: a row expiring exactly now still counts,
-// because the assertion's own exp check is inclusive. An empty jti is refused.
+// because the assertion's own exp check is inclusive. An empty jti, or a
+// context without a client, is refused.
 func (s *Store) ClientAssertionJWTValid(ctx context.Context, jti string) error {
-	if jti == "" {
-		return errEmptyJTI
+	client, err := assertionKey(ctx, jti)
+	if err != nil {
+		return err
 	}
 
 	var one int
 
-	err := s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(ctx,
 		`SELECT 1 FROM auth_assertion_jtis WHERE jti_hash = ? AND expires_at >= ?`,
-		assertionHash(assertionClient(ctx), jti), s.now().Unix()).Scan(&one)
+		assertionHash(client, jti), s.now().Unix()).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -327,18 +329,42 @@ func (s *Store) ClientAssertionJWTValid(ctx context.Context, jti string) error {
 	return fosite.ErrJTIKnown
 }
 
-// errEmptyJTI refuses an assertion without a jti: an empty value would make
-// every such assertion of one client a replay of the others.
-var errEmptyJTI = errors.New("mcpauth: empty client assertion jti")
+var (
+	// errEmptyJTI refuses an assertion without a jti: an empty value would
+	// make every such assertion of one client a replay of the others.
+	errEmptyJTI = errors.New("mcpauth: empty client assertion jti")
+	// errNoAssertionClient refuses a jti whose context names no client: the
+	// client authentication always tags it, so this is a wiring defect, and it
+	// must fail loudly rather than spend the jti in a namespace every client
+	// shares.
+	errNoAssertionClient = errors.New("mcpauth: client assertion jti without a client id in context")
+)
+
+// assertionKey returns the client whose jti namespace ctx names, refusing an
+// empty jti or a context without a client.
+func assertionKey(ctx context.Context, jti string) (string, error) {
+	if jti == "" {
+		return "", errEmptyJTI
+	}
+
+	client := assertionClient(ctx)
+	if client == "" {
+		return "", errNoAssertionClient
+	}
+
+	return client, nil
+}
 
 // SetClientAssertionJWT implements fosite.ClientManager. The insert is the
 // atomic claim: of concurrent uses of one jti exactly one inserts, the rest
 // get fosite.ErrJTIKnown. An expired row is replaced, so a jti may recur after
 // its assertion died. An exp beyond maxAssertionLifetime is refused so a
-// signed assertion cannot pin a row indefinitely.
+// signed assertion cannot pin a row indefinitely. An empty jti, or a context
+// without a client, is refused.
 func (s *Store) SetClientAssertionJWT(ctx context.Context, jti string, exp time.Time) error {
-	if jti == "" {
-		return errEmptyJTI
+	client, err := assertionKey(ctx, jti)
+	if err != nil {
+		return err
 	}
 
 	now := s.now()
@@ -350,7 +376,7 @@ func (s *Store) SetClientAssertionJWT(ctx context.Context, jti string, exp time.
 		INSERT INTO auth_assertion_jtis (jti_hash, expires_at, created_at) VALUES (?, ?, ?)
 		ON CONFLICT (jti_hash) DO UPDATE SET expires_at = excluded.expires_at
 		WHERE auth_assertion_jtis.expires_at < ?`,
-		assertionHash(assertionClient(ctx), jti), exp.Unix(), now.Unix(), now.Unix())
+		assertionHash(client, jti), exp.Unix(), now.Unix(), now.Unix())
 	if err != nil {
 		return fmt.Errorf("mcpauth: record client assertion: %w", err)
 	}

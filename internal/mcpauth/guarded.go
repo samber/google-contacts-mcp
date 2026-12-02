@@ -227,14 +227,17 @@ func (g *guardedClient) get(ctx context.Context, rawURL string, maxBytes int64, 
 		return nil, nil, errFetchBudgetSpent
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	// Client ids and jwks_uri values come from requests by design: this
+	// client is the SSRF guard (checkLiteralHost above, dialControl on every
+	// resolved address).
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil) //nolint:gosec // G704: guarded, see above
 	if err != nil {
 		return nil, nil, fmt.Errorf("mcpauth: fetch: %w", err)
 	}
 
 	req.Header.Set("Accept", strings.Join(mediaTypes, ", "))
 
-	resp, err := g.client.Do(req)
+	resp, err := g.client.Do(req) //nolint:gosec // G704: guarded, see above
 	if err != nil {
 		return nil, nil, fmt.Errorf("mcpauth: fetch: %w", err)
 	}

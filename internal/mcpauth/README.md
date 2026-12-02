@@ -11,7 +11,8 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](../../docs
 - Authorization requests: `state` at most 512 bytes, other parameters at most 4 KiB, no repeats (`resource` up to 4), checked before anything is stored.
 - A wrong `resource` answers `invalid_target`; no `resource` still yields the `/mcp` audience.
 - Unknown scopes are ignored; the product scope is granted.
-- Client keys: RSA 2048-4096, EC P-256, at most 20; assertions at most 8 KiB, each `jti` once.
+- Client keys: RSA 2048-4096, EC P-256, at most 20.
+- Client assertions: at most 8 KiB, `sub` equal to `client_id`, `iat` and `nbf` not in the future, `exp` at most 1 h ahead, `aud` the token endpoint URL or the issuer (exact), each `jti` once per client; checked before fosite. A public client sending an assertion or a secret is refused.
 - Fetches (CIMD, `jwks_uri`): SSRF guard, bounded size and time, cached, stale only on outage.
 - Refresh tokens rotate on every use; reuse revokes the family.
 - Logs carry error classes only above `debug`.

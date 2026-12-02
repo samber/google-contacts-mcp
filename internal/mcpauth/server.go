@@ -3,6 +3,8 @@ package mcpauth
 
 import (
 	"context"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,10 +15,24 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/ory/fosite"
+	"github.com/ory/fosite/compose"
 )
 
 // MinSecretBytes is the shortest Config.Secret accepted: 32 bytes gives a 256-bit key.
 const MinSecretBytes = 32
+
+const (
+	// accessTokenTTL bounds a leaked access token; the refresh token renews it.
+	accessTokenTTL = time.Hour
+	// authCodeTTL is the 10-minute maximum RFC 6749 section 4.1.2 recommends.
+	authCodeTTL = 10 * time.Minute
+	// tokenKeyInfo labels the HKDF derivation of fosite's HMAC key from
+	// Config.Secret, so that key differs from any other key derived from it.
+	tokenKeyInfo = "mcpauth fosite hmac" //nolint:gosec // G101: an HKDF label, not a credential
+	// tokenKeyBytes is the key size fosite's HMAC-SHA512/256 strategy requires.
+	tokenKeyBytes = 32
+)
 
 // Server is the authorization server; mount it beside the app's /mcp endpoint.
 type Server struct {
@@ -30,6 +46,11 @@ type Server struct {
 	keys *jwksFetcher
 	// registrations is the global budget of registration requests.
 	registrations *bucket
+	// provider serves the token endpoint; fosite is the same value as its
+	// concrete type, whose DefaultClientAuthenticationStrategy
+	// authenticateClient delegates to.
+	provider fosite.OAuth2Provider
+	fosite   *fosite.Fosite
 }
 
 // New validates cfg and builds the server.
@@ -64,13 +85,74 @@ func New(cfg Config, st *Store, up Upstream) (*Server, error) {
 	guard := guardOptions{allowLoopback: cfg.InsecureAllowLoopbackFetch, rootCAs: cfg.InsecureFetchRootCAs}
 	docs := newCIMDFetcher(newGuardedClient(guard, cfg.Now), cfg.Now)
 
-	return &Server{
+	s := &Server{
 		cfg: cfg, st: st, up: up, log: cfg.Logger,
 		clients: newClientResolver(st, docs, cfg.Logger, cfg.Metrics, cfg.Now),
 		keys:    newJWKSFetcher(newGuardedClient(guard, cfg.Now), cfg.Logger, cfg.Metrics, cfg.Now),
 
 		registrations: newBucket(clientCreateRate, clientCreateBurst),
-	}, nil
+	}
+
+	if err := s.buildProvider(); err != nil {
+		return nil, err
+	}
+
+	return s, nil
+}
+
+// buildProvider composes fosite with the authorization code grant, the
+// refresh grant and PKCE, clients resolved through s.clients and
+// authenticated by authenticateClient.
+func (s *Server) buildProvider() error {
+	key, err := hkdf.Key(sha256.New, s.cfg.Secret, nil, tokenKeyInfo, tokenKeyBytes)
+	if err != nil {
+		return fmt.Errorf("mcpauth: derive token key: %w", err)
+	}
+
+	tokenURL := s.cfg.Issuer + pathToken
+	fcfg := &fosite.Config{
+		AccessTokenLifespan:            accessTokenTTL,
+		AuthorizeCodeLifespan:          authCodeTTL,
+		RefreshTokenLifespan:           s.cfg.RefreshTTL,
+		GlobalSecret:                   key,
+		ScopeStrategy:                  fosite.ExactScopeStrategy,
+		EnforcePKCE:                    true,
+		EnablePKCEPlainChallengeMethod: false,
+		// Empty, not nil: every grant gets a refresh token without asking for
+		// an offline scope, which MCP clients never request.
+		RefreshTokenScopes: []string{},
+		// fosite's strict checker refuses private-use schemes, which
+		// isAllowedRedirect accepts alongside https and loopback http.
+		RedirectSecureChecker: func(_ context.Context, u *url.URL) bool { return isAllowedRedirect(u) },
+		TokenURL:              tokenURL,
+		AccessTokenIssuer:     s.cfg.Issuer,
+		// Debug fields can quote a client document: never send them.
+		SendDebugMessagesToClients: false,
+		// fosite reads the strategy per request, so the method value may be
+		// taken before s.fosite is set.
+		ClientAuthenticationStrategy: s.authenticateClient,
+		// fosite's default fetcher would bypass the SSRF guard.
+		JWKSFetcherStrategy: s.keys,
+	}
+
+	storage := &fositeStore{Store: s.st, clients: s.clients, log: s.log}
+	provider := compose.Compose(fcfg, storage, compose.NewOAuth2HMACStrategy(fcfg),
+		compose.OAuth2AuthorizeExplicitFactory,
+		compose.OAuth2RefreshTokenGrantFactory,
+		compose.OAuth2PKCEFactory,
+	)
+
+	f, ok := provider.(*fosite.Fosite)
+	if !ok {
+		return fmt.Errorf("mcpauth: compose returned %T, want *fosite.Fosite", provider)
+	}
+
+	// compose gave f the bare config; fosite reads the accepted assertion
+	// audiences from f.Config on each client authentication.
+	f.Config = &assertionAudienceConfig{Config: fcfg, audiences: []string{tokenURL, s.cfg.Issuer}}
+	s.provider, s.fosite = provider, f
+
+	return nil
 }
 
 // validateConfig refuses a config New cannot serve, and the test hooks
@@ -119,12 +201,13 @@ func validateIssuer(issuer string) error {
 	return fmt.Errorf("mcpauth: issuer %q must be https or loopback http", issuer)
 }
 
-// Mount registers the discovery handlers on mux.
+// Mount registers the discovery, token and registration handlers on mux.
 func (s *Server) Mount(mux *http.ServeMux) {
 	prm := s.resourceMetadataHandler()
 	mux.HandleFunc("GET "+pathASMetadata, s.serveASMetadata)
 	mux.Handle(pathResourceMetadata, prm)
 	mux.Handle(pathResourceMetadata+pathMCP, prm)
+	mux.HandleFunc("POST "+pathToken, s.serveToken)
 
 	if s.cfg.EnableDCR {
 		mux.HandleFunc("POST "+pathRegister, s.serveRegister)

@@ -42,6 +42,26 @@ func Run(t *testing.T, f Factory) {
 	t.Run("DCR/Disabled", func(t *testing.T) { caseDCRDisabled(t, f) })
 	t.Run("DCR/CursorRegistration", func(t *testing.T) { caseDCRCursorRegistration(t, f) })
 	t.Run("DCR/RedirectRules", func(t *testing.T) { caseDCRRedirectRules(t, f) })
+
+	t.Run("Assertion/AudTokenURL", func(t *testing.T) { caseAssertionAudTokenURL(t, f) })
+	t.Run("Assertion/AudIssuer", func(t *testing.T) { caseAssertionAudIssuer(t, f) })
+	t.Run("Assertion/AudOther", func(t *testing.T) { caseAssertionAudOther(t, f) })
+	t.Run("Assertion/Oversized", func(t *testing.T) { caseAssertionOversized(t, f) })
+	t.Run("Assertion/SubMismatch", func(t *testing.T) { caseAssertionSubMismatch(t, f) })
+	t.Run("Assertion/IATFuture", func(t *testing.T) { caseAssertionIATFuture(t, f) })
+	t.Run("Assertion/NBFFuture", func(t *testing.T) { caseAssertionNBFFuture(t, f) })
+	t.Run("Assertion/LifetimeOverOneHour", func(t *testing.T) { caseAssertionLifetimeOverOneHour(t, f) })
+	t.Run("Assertion/Expired", func(t *testing.T) { caseAssertionExpired(t, f) })
+	t.Run("Assertion/JTIReplay", func(t *testing.T) { caseAssertionJTIReplay(t, f) })
+	t.Run("Assertion/JTIScopedPerClient", func(t *testing.T) { caseAssertionJTIScopedPerClient(t, f) })
+	t.Run("Assertion/PublicClientSendingAssertion", func(t *testing.T) { caseAssertionPublicClientSendingAssertion(t, f) })
+	t.Run("Assertion/HS256Refused", func(t *testing.T) { caseAssertionHS256Refused(t, f) })
+	t.Run("Assertion/NoneAlgRefused", func(t *testing.T) { caseAssertionNoneAlgRefused(t, f) })
+	t.Run("Assertion/WrongKeyRefused", func(t *testing.T) { caseAssertionWrongKeyRefused(t, f) })
+	t.Run("Assertion/HeaderAlgWhenNoneDeclared", func(t *testing.T) { caseAssertionHeaderAlgWhenNoneDeclared(t, f) })
+	t.Run("Assertion/CIMDClientJWKSURI", func(t *testing.T) { caseAssertionCIMDClientJWKSURI(t, f) })
+	t.Run("ClientAuth/PublicClientSendingSecret", func(t *testing.T) { casePublicClientSendingSecret(t, f) })
+	t.Run("ClientAuth/AssertionRequired", func(t *testing.T) { caseAssertionRequired(t, f) })
 }
 
 func baseConfig() mcpauth.Config {

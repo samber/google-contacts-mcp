@@ -158,6 +158,32 @@ func TestStore_JTIScopedPerClient(t *testing.T) {
 	}
 }
 
+// TestStore_JTIRefusesMissingClient checks that a jti never lands in a
+// namespace shared by every client: without WithAssertionClient both calls
+// fail, and neither reads as a replay.
+func TestStore_JTIRefusesMissingClient(t *testing.T) {
+	t.Parallel()
+
+	s, db, clock := openTestStore(t)
+
+	for name, ctx := range map[string]context.Context{
+		"untagged": context.Background(),
+		"empty id": WithAssertionClient(context.Background(), ""),
+	} {
+		if err := s.ClientAssertionJWTValid(ctx, "jti-1"); err == nil || errors.Is(err, fosite.ErrJTIKnown) {
+			t.Errorf("%s: ClientAssertionJWTValid = %v, want a non-replay error", name, err)
+		}
+
+		if err := s.SetClientAssertionJWT(ctx, "jti-1", clock.t.Add(time.Minute)); err == nil || errors.Is(err, fosite.ErrJTIKnown) {
+			t.Errorf("%s: SetClientAssertionJWT = %v, want a non-replay error", name, err)
+		}
+	}
+
+	if n := count(t, db, `SELECT count(*) FROM auth_assertion_jtis`); n != 0 {
+		t.Fatalf("stored jti rows = %d, want 0", n)
+	}
+}
+
 func TestStore_JTIHashedAtRest(t *testing.T) {
 	t.Parallel()
 
