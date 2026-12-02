@@ -296,6 +296,32 @@ func TestKeys_UnknownKidRefetchThrottled(t *testing.T) {
 	}
 }
 
+func TestKeys_UnknownKidRefetchThrottledAfterFailure(t *testing.T) {
+	t.Parallel()
+
+	kh := newKeyHost(t, "max-age=600")
+	if _, _, err := kh.resolve(t, false); err != nil {
+		t.Fatalf("first lookup: %v", err)
+	}
+
+	// The cached set is fresh and its last fetch is over a minute old; the
+	// host now fails. Two unknown kids within a minute: one fetch attempt.
+	kh.clock.advance(2 * minJWKSRefetchInterval)
+	kh.set(writeStatus(http.StatusServiceUnavailable))
+
+	for i := range 2 {
+		if _, hits, err := kh.resolve(t, true); err != nil || hits != 2 {
+			t.Fatalf("forced lookup %d: err %v, %d fetches, want the cached set after 2", i, err, hits)
+		}
+	}
+
+	kh.clock.advance(minJWKSRefetchInterval)
+
+	if _, hits, err := kh.resolve(t, true); err != nil || hits != 3 {
+		t.Fatalf("forced after a minute: err %v, %d fetches, want 3", err, hits)
+	}
+}
+
 func TestJWKSFetcher_CacheFollowsCacheControl(t *testing.T) {
 	t.Parallel()
 

@@ -47,8 +47,9 @@ const (
 	// when a refetch fails, so a rotated-out key stops working within a day.
 	maxJWKSStaleness = 24 * time.Hour
 	// minJWKSRefetchInterval allows one refetch forced by an unknown kid per
-	// URL in this window, counted from the last fetch, so random kid values
-	// cannot make this server fetch on every request.
+	// URL in this window, counted from the last fetch attempt (failed ones
+	// included), so random kid values cannot make this server fetch on every
+	// request.
 	minJWKSRefetchInterval = time.Minute
 	// maxJWKSCacheEntries bounds memory fed by unauthenticated CIMD documents.
 	maxJWKSCacheEntries = 1000
@@ -211,8 +212,9 @@ func isASCII(s string) bool {
 type jwksEntry struct {
 	set     *jose.JSONWebKeySet
 	expires time.Time
-	// fetchedAt is when the set was last fetched; it throttles forced refetches.
-	fetchedAt time.Time
+	// attemptedAt is when a fetch of the set was last attempted, successful
+	// or not; it throttles forced refetches.
+	attemptedAt time.Time
 	// seq orders entries by insertion, for eviction of the oldest.
 	seq uint64
 }
@@ -307,7 +309,7 @@ func (f *jwksFetcher) fresh(location string, forced bool) (*jose.JSONWebKeySet, 
 		return e.set, true
 	}
 
-	if now.Sub(e.fetchedAt) < minJWKSRefetchInterval {
+	if now.Sub(e.attemptedAt) < minJWKSRefetchInterval {
 		f.metrics.KeySetFetch(jwksResultThrottled)
 
 		return e.set, true
@@ -333,8 +335,9 @@ func (f *jwksFetcher) refresh(ctx context.Context, location string) (*jose.JSONW
 }
 
 // unavailable handles a failed refresh: a failure refusedByOwner reports drops
-// the cached set; any other serves it while it is within maxJWKSStaleness of
-// its TTL. Logs carry the error class only above debug.
+// the cached set; any other keeps it, stamps the attempt so forced refetches
+// stay throttled, and serves it while it is within maxJWKSStaleness of its
+// TTL. Logs carry the error class only above debug.
 func (f *jwksFetcher) unavailable(location string, cause error, fetched bool) (*jose.JSONWebKeySet, error) {
 	now := f.now()
 
@@ -345,6 +348,10 @@ func (f *jwksFetcher) unavailable(location string, cause error, fetched bool) (*
 		delete(f.cache, location)
 
 		e = nil
+	}
+
+	if e != nil && fetched {
+		e.attemptedAt = now
 	}
 
 	var stale *jose.JSONWebKeySet
@@ -376,14 +383,14 @@ func (f *jwksFetcher) unavailable(location string, cause error, fetched bool) (*
 	return nil, errKeysUnavailable.WithWrap(cause)
 }
 
-// store caches set until expires, records fetchedAt, and evicts the oldest
+// store caches set until expires, records attemptedAt, and evicts the oldest
 // entries beyond maxJWKSCacheEntries.
-func (f *jwksFetcher) store(location string, set *jose.JSONWebKeySet, expires, fetchedAt time.Time) {
+func (f *jwksFetcher) store(location string, set *jose.JSONWebKeySet, expires, attemptedAt time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.seq++
-	f.cache[location] = &jwksEntry{set: set, expires: expires, fetchedAt: fetchedAt, seq: f.seq}
+	f.cache[location] = &jwksEntry{set: set, expires: expires, attemptedAt: attemptedAt, seq: f.seq}
 
 	for len(f.cache) > maxJWKSCacheEntries {
 		oldest, oldestSeq := "", ^uint64(0)
