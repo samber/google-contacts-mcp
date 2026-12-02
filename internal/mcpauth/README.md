@@ -14,6 +14,7 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](https://gi
 - A wrong `resource` answers `invalid_target` at the authorization and the token endpoints; a refused token request spends nothing, so its code or refresh token still works. No `resource` still yields the `/mcp` audience.
 - Unknown scopes are ignored, never refused; the product scope is granted and reported in the token response.
 - Client keys: RSA 2048-4096, EC P-256, at most 20, `kid` at most 256 bytes; certificate fields (`x5c`, `x5u`, `x5t`, `x5t#S256`) are dropped. An inline set (DCR or CIMD `jwks`) is at most 8 KiB once normalized.
+- Stored inline sets are checked again at each authentication, so a client registered with a `kid` over 256 bytes is refused (401 `invalid_client`) and must register again.
 - Client assertions: at most 8 KiB, `sub` equal to `client_id`, `iat` and `nbf` not in the future, `exp` at most 1 h ahead, `aud` the token endpoint URL or the issuer (exact), each `jti` once per client; checked before fosite. A public client sending an assertion or a secret is refused.
 - Fetches (CIMD, `jwks_uri`): SSRF guard, bounded size and time, cached, stale only on outage.
 - A definitive refusal of a CIMD document (404, 410, 400, an invalid document, a forbidden address) is remembered in memory for 1 minute, at most 4096 of them: a use within it answers the same refusal without a fetch or a second count. Outages are never remembered.

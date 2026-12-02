@@ -51,6 +51,8 @@ const (
 	resultJTIReused = "jti_reused"
 	resultDowngrade = "downgrade"
 	resultInvalid   = "invalid"
+	// errCodeInvalidClient is the RFC 6749 error of a client that cannot authenticate.
+	errCodeInvalidClient = "invalid_client"
 )
 
 // authEnv is a server on the real clock (fosite checks assertion times
@@ -151,11 +153,18 @@ func (env *authEnv) claimsFor(t *testing.T, clientID string) map[string]any {
 	}
 }
 
-// sign signs claims with env's client key.
+// sign signs claims with key under authKeyID, the kid of env's client key.
 func (env *authEnv) sign(t *testing.T, alg jose.SignatureAlgorithm, key any, claims map[string]any) string {
 	t.Helper()
 
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: jose.JSONWebKey{Key: key, KeyID: authKeyID}},
+	return env.signWithKeyID(t, alg, key, authKeyID, claims)
+}
+
+// signWithKeyID signs claims with key, naming kid in the header.
+func (env *authEnv) signWithKeyID(t *testing.T, alg jose.SignatureAlgorithm, key any, kid string, claims map[string]any) string {
+	t.Helper()
+
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: jose.JSONWebKey{Key: key, KeyID: kid}},
 		(&jose.SignerOptions{}).WithType("JWT"))
 	if err != nil {
 		t.Fatalf("signer: %v", err)
@@ -464,6 +473,45 @@ func TestClientAuth_StoredKeysRechecked(t *testing.T) {
 
 	a := env.token(t, "weak-key-client", env.sign(t, jose.RS256, weak, env.claimsFor(t, "weak-key-client")))
 	a.wantError(t, http.StatusUnauthorized, "invalid_client")
+}
+
+// TestClientAuth_StoredLongKeyIDRefused pins that the kid bound applies to
+// stored rows too: a client registered before the bound with a longer kid is
+// refused at authentication (401 invalid_client, counted invalid, a warning
+// names it) and must register again. A kid at the bound authenticates.
+func TestClientAuth_StoredLongKeyIDRefused(t *testing.T) {
+	t.Parallel()
+
+	const (
+		atBound   = "kid-at-bound-client"
+		overBound = "kid-over-bound-client"
+	)
+
+	env := newAuthEnv(t)
+	kids := map[string]string{
+		atBound:   strings.Repeat("k", maxKeyIDBytes),
+		overBound: strings.Repeat("k", maxKeyIDBytes+1),
+	}
+
+	for id, kid := range kids {
+		env.saveKeyClient(t, id, &jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
+			{Key: &env.key.PublicKey, KeyID: kid, Use: keyUseSig},
+		}})
+	}
+
+	env.token(t, atBound, env.signWithKeyID(t, jose.ES256, env.key, kids[atBound], env.claimsFor(t, atBound))).
+		wantError(t, http.StatusBadRequest, errCodeInvalidGrant)
+
+	env.token(t, overBound, env.signWithKeyID(t, jose.ES256, env.key, kids[overBound], env.claimsFor(t, overBound))).
+		wantError(t, http.StatusUnauthorized, errCodeInvalidClient)
+
+	if got := env.metrics.Count(conformance.MetricClientAuth, resultInvalid); got != 1 {
+		t.Errorf("client authentications counted invalid = %d, want 1", got)
+	}
+
+	wantRecord(t, env.logs, slog.LevelWarn, func(r conformance.LogRecord) bool {
+		return strings.Contains(r.Message, "stored client authentication refused") && r.Attrs["client_id"] == overBound
+	})
 }
 
 // TestToken_RequiresFormBody checks that a body that is not form-encoded is
