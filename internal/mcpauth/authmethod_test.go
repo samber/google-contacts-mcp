@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"strconv"
 	"testing"
 	"time"
+
+	"github.com/go-jose/go-jose/v3"
 )
 
 const (
@@ -179,5 +182,74 @@ func TestResolveClientAuth_Refused(t *testing.T) {
 				t.Fatalf("err = %v, want a documentError of class %q", err, tt.class)
 			}
 		})
+	}
+}
+
+// oversizeKeySet returns signature keys whose set, already normalized, is
+// the smallest one larger than maxInlineKeySetBytes once serialized.
+func oversizeKeySet(t *testing.T) []jose.JSONWebKey {
+	t.Helper()
+
+	var keys []jose.JSONWebKey
+
+	for len(mustKeySetJSON(t, keys...)) <= maxInlineKeySetBytes {
+		k := syntheticRSAJWK(maxRSAKeyBits)
+		k.KeyID = "rsa-" + strconv.Itoa(len(keys))
+		k.Use = useSig
+		keys = append(keys, k)
+	}
+
+	if len(keys) > maxJWKSKeys {
+		t.Fatalf("oversize set needs %d keys, more than the %d a set may hold", len(keys), maxJWKSKeys)
+	}
+
+	return keys
+}
+
+// TestResolveClientAuth_InlineKeySetSizeBound pins the inline set cap: it
+// applies to the normalized set, so dropped keys do not count.
+func TestResolveClientAuth_InlineKeySetSizeBound(t *testing.T) {
+	t.Parallel()
+
+	keys := oversizeKeySet(t)
+	inline := func(keys ...jose.JSONWebKey) *ClientDocument {
+		return &ClientDocument{TokenEndpointAuthMethod: AuthMethodPrivateKeyJWT, JWKS: mustKeySetJSON(t, keys...)}
+	}
+
+	_, err := resolveClientAuth(inline(keys...), strictLiteralHost)
+	if de, ok := errors.AsType[*documentError](err); !ok || de.class != docClassInvalidKeys {
+		t.Fatalf("oversize set: err = %v, want a documentError of class %q", err, docClassInvalidKeys)
+	}
+
+	under := keys[:len(keys)-1]
+	if _, err := resolveClientAuth(inline(under...), strictLiteralHost); err != nil {
+		t.Fatalf("set at the cap refused: %v", err)
+	}
+
+	// An encryption key makes the raw set as large as the oversize one; it
+	// is dropped before the size is measured.
+	enc := syntheticRSAJWK(maxRSAKeyBits)
+	enc.Use = useEnc
+
+	auth, err := resolveClientAuth(inline(append(under, enc)...), strictLiteralHost)
+	if err != nil || len(auth.jwks.Keys) != len(under) {
+		t.Fatalf("set with a dropped key: auth = %+v, err = %v; want the %d signature keys", auth, err, len(under))
+	}
+}
+
+// TestResolveClientAuth_InlineKeysNormalized pins that an inline set loses
+// its certificate fields before the client stores it.
+func TestResolveClientAuth_InlineKeysNormalized(t *testing.T) {
+	t.Parallel()
+
+	doc := ClientDocument{TokenEndpointAuthMethod: AuthMethodPrivateKeyJWT, JWKS: mustKeySetJSON(t, certifiedJWK(t))}
+
+	auth, err := resolveClientAuth(&doc, strictLiteralHost)
+	if err != nil {
+		t.Fatalf("resolveClientAuth: %v", err)
+	}
+
+	if k := auth.jwks.Keys[0]; k.Certificates != nil || k.CertificatesURL != nil || k.CertificateThumbprintSHA1 != nil || k.CertificateThumbprintSHA256 != nil {
+		t.Fatalf("stored key keeps certificate fields: %+v", k)
 	}
 }

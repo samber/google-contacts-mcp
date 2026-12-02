@@ -102,9 +102,10 @@ type clientAuth struct {
 // resolveClientAuth validates the authentication part of doc. A none client
 // keeps no key fields, even when its document lists some. A private_key_jwt
 // client takes its keys from jwks_uri when present (the host can rotate
-// them), else from the inline jwks, which must pass ValidateKeySet. jwks_uri
-// may sit on any https host; literalHost applies the SSRF guard to an IP
-// literal. Errors are documentErrors with fixed texts.
+// them), else from the inline jwks, which must pass ValidateKeySet and stay
+// within maxInlineKeySetBytes once normalized. jwks_uri may sit on any https
+// host; literalHost applies the SSRF guard to an IP literal. Errors are
+// documentErrors with fixed texts.
 func resolveClientAuth(doc *ClientDocument, literalHost func(*url.URL) error) (clientAuth, error) {
 	method, err := ChooseAuthMethod(*doc)
 	if err != nil {
@@ -132,6 +133,10 @@ func resolveClientAuth(doc *ClientDocument, literalHost func(*url.URL) error) (c
 	case hasInlineJWKS(doc.JWKS):
 		set, err := parseKeySet(doc.JWKS)
 		if err != nil {
+			return clientAuth{}, &documentError{class: docClassInvalidKeys, err: err}
+		}
+
+		if err := checkInlineKeySetSize(set); err != nil {
 			return clientAuth{}, &documentError{class: docClassInvalidKeys, err: err}
 		}
 

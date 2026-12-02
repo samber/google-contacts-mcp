@@ -1,11 +1,13 @@
 package mcpauth
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -784,5 +786,43 @@ func TestStore_ClientHoldsTokens(t *testing.T) {
 
 	if n := count(t, db, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'auth_tokens_client_id'`); n != 1 {
 		t.Fatalf("auth_tokens has %d client_id index, want 1", n)
+	}
+}
+
+// TestStore_ClientLookupInOpenTxFailsFast pins that a client lookup reached
+// inside fosite's transaction fails at once with errOutsideOpenTx, logged at
+// error, instead of waiting for the one connection that transaction holds.
+func TestStore_ClientLookupInOpenTxFailsFast(t *testing.T) {
+	t.Parallel()
+
+	// lookupDeadline bounds a lookup that waits for the held connection, so a
+	// regression fails the test instead of hanging the suite.
+	const lookupDeadline = 5 * time.Second
+
+	s, _, clock := openTestStore(t)
+	saveClient(t, s, testClientA)
+	issuePair(t, s, newRequest(testFamily, testClientA, "u1"), "a0", "r0")
+
+	var logs bytes.Buffer
+
+	log := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	f := &fositeStore{Store: s, clients: newClientResolver(s, nil, log, noopMetrics{}, clock.now), log: log}
+
+	ctx, cancel := context.WithTimeout(t.Context(), lookupDeadline)
+	defer cancel()
+
+	txCtx, err := f.BeginTX(ctx)
+	if err != nil {
+		t.Fatalf("BeginTX: %v", err)
+	}
+
+	defer func() { _ = f.Rollback(txCtx) }()
+
+	if _, err := f.GetRefreshTokenSession(txCtx, "r0", nil); !errors.Is(err, errOutsideOpenTx) {
+		t.Fatalf("GetRefreshTokenSession = %v, want errOutsideOpenTx", err)
+	}
+
+	if !strings.Contains(logs.String(), `"level":"ERROR"`) {
+		t.Fatalf("logs = %s, want an error record", logs.String())
 	}
 }

@@ -237,16 +237,22 @@ func (s *Server) startUpstream(w http.ResponseWriter, r *http.Request, p *Pendin
 	ctx := r.Context()
 	buf := newResponseBuffer()
 
-	if err := s.up.Start(buf, r, p); err != nil {
+	// Start gets p itself and could rewrite its id or kind: the sign-in keeps
+	// the ones it was started with.
+	id, kind := p.ID, p.Kind
+	err := s.up.Start(buf, r, p)
+	p.ID, p.Kind = id, kind
+
+	if err != nil {
 		// The app's error can carry upstream details: its text goes to debug.
-		s.log.WarnContext(ctx, "mcpauth: upstream sign-in did not start", slog.String("kind", p.Kind))
+		s.log.WarnContext(ctx, "mcpauth: upstream sign-in did not start", slog.String("kind", kind))
 		s.log.DebugContext(ctx, "mcpauth: upstream sign-in did not start detail", slog.Any("error", err))
 
 		return &upstreamError{err: err}
 	}
 
 	if !buf.wrote() {
-		s.log.ErrorContext(ctx, "mcpauth: upstream start wrote no answer", slog.String("kind", p.Kind))
+		s.log.ErrorContext(ctx, "mcpauth: upstream start wrote no answer", slog.String("kind", kind))
 		return errUpstreamNoAnswer
 	}
 
@@ -335,14 +341,19 @@ func (s *Server) finishUpstream(w http.ResponseWriter, r *http.Request, p *Pendi
 	p.ID = rand.Text()
 	buf := newResponseBuffer()
 
+	// Finish gets p itself and could rewrite its id or kind: an app step is
+	// parked under the id Finish was handed, and only an MCP sign-in from the
+	// start ends with a code (ar is nil for the app's own kinds).
+	id, kind := p.ID, p.Kind
 	res, err := s.up.Finish(buf, r, p)
+	p.ID, p.Kind = id, kind
 
 	switch {
 	case err != nil:
 		s.finishFailed(w, r, p, buf, err)
 	case res.AppStep:
 		s.parkAppStep(w, r, p, buf)
-	case p.Kind != KindMCP:
+	case kind != KindMCP:
 		unbindBrowser(w, p)
 		s.sendAppAnswer(w, r, buf)
 	case res.UserID == "":

@@ -288,6 +288,8 @@ func (f *fositeStore) tokenClient(ctx context.Context, id string) (fosite.Client
 	case err == nil:
 		return f.wrap(resolved)
 	case isClientStoreFailure(err):
+		f.noteOpenTxRefusal(ctx, err)
+
 		return nil, err
 	case errors.Is(err, fosite.ErrNotFound), errors.Is(err, errInvalidClientID):
 		return nil, fosite.ErrNotFound

@@ -35,6 +35,13 @@ const (
 	// useSig is the JWK use of a signature key: fosite verifies assertions
 	// only with keys that declare it.
 	useSig = "sig"
+	// maxKeyIDBytes bounds a kid: real ones are thumbprints or short names,
+	// and a long one only grows the stored set.
+	maxKeyIDBytes = 256
+	// maxInlineKeySetBytes bounds a normalized inline key set (DCR jwks, CIMD
+	// document jwks), stored in its client row: 3 RSA-4096 keys take about
+	// 2.3 KiB, and unauthenticated rows must stay small.
+	maxInlineKeySetBytes = 8 << 10
 
 	// maxJWKSBytes bounds a key set body; real key sets are a few KiB.
 	maxJWKSBytes int64 = 64 << 10
@@ -70,11 +77,13 @@ var errKeysUnavailable = fosite.ErrInvalidClient.WithHint("The client keys are u
 
 // ValidateKeySet checks a client key set and normalizes it in place. It
 // refuses a set with more than maxJWKSKeys keys, an invalid, private or
-// symmetric key, or a weak or oversize key (RSA outside 2048 to 4096 bits, EC
-// other than P-256). It drops, without failing, keys whose use is not sig and
-// keys whose alg is not allowed, and it rewrites an empty use to sig. A set
-// with no signature key left is refused. Error texts are fixed: they never
-// quote the set.
+// symmetric key, a kid longer than maxKeyIDBytes, or a weak or oversize key
+// (RSA outside 2048 to 4096 bits, EC other than P-256). It drops, without
+// failing, keys whose use is not sig and keys whose alg is not allowed, and
+// it rewrites an empty use to sig. Kept keys lose their certificate fields
+// (x5c, x5u, x5t, x5t#S256): no assertion check reads them, and a chain only
+// grows the stored set. A set with no signature key left is refused. Error
+// texts are fixed: they never quote the set.
 func ValidateKeySet(set *jose.JSONWebKeySet) error {
 	if set == nil {
 		return errors.New("mcpauth: jwks: no key set")
@@ -96,6 +105,10 @@ func ValidateKeySet(set *jose.JSONWebKeySet) error {
 			return errors.New("mcpauth: jwks: a key is private or symmetric")
 		}
 
+		if len(k.KeyID) > maxKeyIDBytes {
+			return fmt.Errorf("mcpauth: jwks: a key id is longer than %d bytes", maxKeyIDBytes)
+		}
+
 		if k.Use != "" && k.Use != useSig {
 			continue
 		}
@@ -109,6 +122,8 @@ func ValidateKeySet(set *jose.JSONWebKeySet) error {
 		}
 
 		k.Use = useSig
+		k.Certificates, k.CertificatesURL = nil, nil
+		k.CertificateThumbprintSHA1, k.CertificateThumbprintSHA256 = nil, nil
 		kept = append(kept, k)
 	}
 
@@ -154,6 +169,27 @@ func parseKeySet(raw []byte) (*jose.JSONWebKeySet, error) {
 	}
 
 	return &set, nil
+}
+
+// errInlineKeySetTooLarge refuses an inline key set whose normalized form
+// is larger than maxInlineKeySetBytes.
+var errInlineKeySetTooLarge = fmt.Errorf("mcpauth: jwks: inline key set larger than %d bytes", maxInlineKeySetBytes)
+
+// checkInlineKeySetSize refuses a normalized inline key set (DCR jwks, CIMD
+// document jwks) larger than maxInlineKeySetBytes once serialized, as its
+// client row stores it. A set fetched from a jwks_uri is cached in memory
+// only, bounded by maxJWKSBytes, and never goes through it.
+func checkInlineKeySetSize(set *jose.JSONWebKeySet) error {
+	b, err := json.Marshal(set)
+	if err != nil {
+		return errors.New("mcpauth: jwks: key set does not serialize")
+	}
+
+	if len(b) > maxInlineKeySetBytes {
+		return errInlineKeySetTooLarge
+	}
+
+	return nil
 }
 
 // validateJWKSURI checks that raw is a usable jwks_uri: https on any host, an

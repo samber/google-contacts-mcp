@@ -5,11 +5,15 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1" //nolint:gosec // x5t is a SHA-1 certificate thumbprint by definition (RFC 7517 section 4.8).
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math/big"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,8 +23,12 @@ import (
 	"github.com/go-jose/go-jose/v3"
 )
 
-// rsaExponent is the public exponent every real RSA key uses.
-const rsaExponent = 65537
+const (
+	// rsaExponent is the public exponent every real RSA key uses.
+	rsaExponent = 65537
+	// useEnc is the JWK use of an encryption key, which key sets drop.
+	useEnc = "enc"
+)
 
 // ecJWK returns a fresh public P-256 key, the cheapest valid client key.
 func ecJWK(t *testing.T) jose.JSONWebKey {
@@ -126,7 +134,7 @@ func TestKeys_EmptyUseBecomesSig(t *testing.T) {
 	sig := ecJWK(t)
 	sig.Use = useSig
 	enc := ecJWK(t)
-	enc.Use = "enc"
+	enc.Use = useEnc
 	otherAlg := syntheticRSAJWK(2048)
 	otherAlg.Algorithm = "RS512"
 
@@ -165,7 +173,7 @@ func TestKeys_UnusableSetsRefused(t *testing.T) {
 		"symmetric key": {Keys: []jose.JSONWebKey{{Key: []byte("0123456789abcdef0123456789abcdef")}}},
 		"invalid key":   {Keys: []jose.JSONWebKey{{Key: &rsa.PublicKey{}}}},
 		// A weak key meant for encryption is dropped, not refused, but leaves nothing.
-		"weak enc only": {Keys: []jose.JSONWebKey{{Key: syntheticRSAJWK(1024).Key, Use: "enc"}}},
+		"weak enc only": {Keys: []jose.JSONWebKey{{Key: syntheticRSAJWK(1024).Key, Use: useEnc}}},
 	}
 
 	for name, set := range tests {
@@ -176,6 +184,138 @@ func TestKeys_UnusableSetsRefused(t *testing.T) {
 				t.Fatal("ValidateKeySet accepted the set")
 			}
 		})
+	}
+}
+
+// certificateFields are the JWK members that carry or name an X.509
+// certificate (RFC 7517 section 4.6 to 4.9).
+var certificateFields = []string{"x5c", "x5u", "x5t", "x5t#S256"}
+
+// certifiedJWK returns a public P-256 key that fills every certificate
+// field with a self-signed certificate of its own, as a client might
+// publish it.
+func certifiedJWK(t *testing.T) jose.JSONWebKey {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate EC key: %v", err)
+	}
+
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: testNow, NotAfter: testNow.Add(time.Hour)}
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+
+	certURL, err := url.Parse("https://client.example.com/cert.pem")
+	if err != nil {
+		t.Fatalf("parse x5u: %v", err)
+	}
+
+	thumbSHA1 := sha1.Sum(der) //nolint:gosec // x5t is a SHA-1 certificate thumbprint by definition (RFC 7517 section 4.8).
+	thumbSHA256 := sha256.Sum256(der)
+
+	return jose.JSONWebKey{
+		Key: &key.PublicKey, KeyID: "certified",
+		Certificates: []*x509.Certificate{cert}, CertificatesURL: certURL,
+		CertificateThumbprintSHA1: thumbSHA1[:], CertificateThumbprintSHA256: thumbSHA256[:],
+	}
+}
+
+// TestKeys_CertificateFieldsDropped pins that a normalized key keeps no
+// certificate field: none is used to verify an assertion, and a chain would
+// only grow the stored set.
+func TestKeys_CertificateFieldsDropped(t *testing.T) {
+	t.Parallel()
+
+	raw := mustKeySetJSON(t, certifiedJWK(t))
+	for _, field := range certificateFields {
+		if !strings.Contains(string(raw), `"`+field+`"`) {
+			t.Fatalf("fixture lacks %s: %s", field, raw)
+		}
+	}
+
+	set, err := parseKeySet(raw)
+	if err != nil {
+		t.Fatalf("parseKeySet: %v", err)
+	}
+
+	k := set.Keys[0]
+	if k.Certificates != nil || k.CertificatesURL != nil || k.CertificateThumbprintSHA1 != nil || k.CertificateThumbprintSHA256 != nil {
+		t.Fatalf("normalized key keeps certificate fields: %+v", k)
+	}
+
+	out, err := json.Marshal(set)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	for _, field := range certificateFields {
+		if strings.Contains(string(out), `"`+field+`"`) {
+			t.Errorf("normalized set carries %s: %s", field, out)
+		}
+	}
+}
+
+// TestKeys_LongKeyIDRefused pins the kid bound: a set holding a longer kid
+// is refused, whether that key would be kept or dropped.
+func TestKeys_LongKeyIDRefused(t *testing.T) {
+	t.Parallel()
+
+	atMax := ecJWK(t)
+	atMax.KeyID = strings.Repeat("k", maxKeyIDBytes)
+
+	if err := ValidateKeySet(&jose.JSONWebKeySet{Keys: []jose.JSONWebKey{atMax}}); err != nil {
+		t.Fatalf("kid of %d bytes refused: %v", maxKeyIDBytes, err)
+	}
+
+	for _, use := range []string{useSig, useEnc} {
+		long := ecJWK(t)
+		long.KeyID = strings.Repeat("k", maxKeyIDBytes+1)
+		long.Use = use
+
+		if err := ValidateKeySet(&jose.JSONWebKeySet{Keys: []jose.JSONWebKey{ecJWK(t), long}}); err == nil {
+			t.Errorf("use %s: kid of %d bytes accepted", use, maxKeyIDBytes+1)
+		}
+	}
+}
+
+// TestJWKSFetcher_NormalizesFetchedSet pins that a set fetched from a
+// jwks_uri gets the certificate drop and the kid bound too.
+func TestJWKSFetcher_NormalizesFetchedSet(t *testing.T) {
+	t.Parallel()
+
+	resolve := func(t *testing.T, set []byte) (*jose.JSONWebKeySet, error) {
+		t.Helper()
+
+		clock := newMutableClock()
+		th := newTestHost(t, serveKeySet(set, ""))
+		fetcher := newJWKSFetcher(th.guard(clock.now), slog.New(slog.DiscardHandler), newCountingMetrics(), clock.now)
+
+		return fetcher.Resolve(t.Context(), th.srv.URL+"/jwks.json", false)
+	}
+
+	set, err := resolve(t, mustKeySetJSON(t, certifiedJWK(t)))
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	if k := set.Keys[0]; k.Certificates != nil || k.CertificatesURL != nil || k.CertificateThumbprintSHA1 != nil || k.CertificateThumbprintSHA256 != nil {
+		t.Fatalf("fetched key keeps certificate fields: %+v", k)
+	}
+
+	long := ecJWK(t)
+	long.KeyID = strings.Repeat("k", maxKeyIDBytes+1)
+
+	if _, err := resolve(t, mustKeySetJSON(t, long)); err == nil {
+		t.Fatal("fetched set with a long kid accepted")
 	}
 }
 

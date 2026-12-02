@@ -610,10 +610,21 @@ func (f *fositeStore) GetClient(ctx context.Context, id string) (fosite.Client, 
 
 	resolved, err := f.clients.GetClient(ctx, id)
 	if err != nil {
+		f.noteOpenTxRefusal(ctx, err)
+
 		return nil, err
 	}
 
 	return f.wrap(resolved)
+}
+
+// noteOpenTxRefusal logs, at error, a client or assertion statement refused
+// because it ran inside the open token transaction: a fosite change moved
+// one there, and every request taking that path now fails.
+func (f *fositeStore) noteOpenTxRefusal(ctx context.Context, err error) {
+	if errors.Is(err, errOutsideOpenTx) {
+		f.log.ErrorContext(ctx, "mcpauth: client store statement inside the open token transaction refused")
+	}
 }
 
 // wrap hands a resolved client to fosite as a providerClient.
@@ -637,6 +648,8 @@ func (f *fositeStore) ClientAssertionJWTValid(ctx context.Context, jti string) e
 		return err
 	}
 
+	f.noteOpenTxRefusal(ctx, err)
+
 	f.log.DebugContext(ctx, "mcpauth: advisory jti check failed", slog.Any("error", err))
 
 	return nil
@@ -650,6 +663,8 @@ func (f *fositeStore) SetClientAssertionJWT(ctx context.Context, jti string, exp
 	if err == nil {
 		return nil
 	}
+
+	f.noteOpenTxRefusal(ctx, err)
 
 	if _, isRFC := errors.AsType[*fosite.RFC6749Error](err); isRFC {
 		return err

@@ -48,6 +48,11 @@ func TestValidateDocument(t *testing.T) {
 		return ClientDocument{ClientID: id, ClientName: "Client", RedirectURIs: []string{"https://client.example.com/cb"}}
 	}
 
+	longKid := ecJWK(t)
+	longKid.KeyID = strings.Repeat("k", maxKeyIDBytes+1)
+	longKidSet := mustKeySetJSON(t, longKid)
+	oversizeSet := mustKeySetJSON(t, oversizeKeySet(t)...)
+
 	manyURIs := make([]string, maxRedirectURIs+1)
 	for i := range manyURIs {
 		manyURIs[i] = "https://client.example.com/cb" + strconv.Itoa(i)
@@ -77,6 +82,12 @@ func TestValidateDocument(t *testing.T) {
 		"secret auth method":   {func(d *ClientDocument) { d.TokenEndpointAuthMethod = secretBasic }, docClassAuthMethod},
 		"key-less pk jwt":      {func(d *ClientDocument) { d.TokenEndpointAuthMethod = AuthMethodPrivateKeyJWT }, docClassInvalidKeys},
 		"name at the maximum":  {func(d *ClientDocument) { d.ClientName = strings.Repeat("é", maxClientNameRunes) }, ""},
+		"long inline kid": {func(d *ClientDocument) {
+			d.TokenEndpointAuthMethod, d.JWKS = AuthMethodPrivateKeyJWT, longKidSet
+		}, docClassInvalidKeys},
+		"oversize inline jwks": {func(d *ClientDocument) {
+			d.TokenEndpointAuthMethod, d.JWKS = AuthMethodPrivateKeyJWT, oversizeSet
+		}, docClassInvalidKeys},
 	}
 
 	for name, tt := range tests {

@@ -15,7 +15,9 @@ const KindMCP = "mcp"
 
 // Pending is a sign-in held open from its start to its end: from the
 // authorization request to the code for an MCP client, from BeginSignIn to
-// the callback for the app's own kinds.
+// the callback for the app's own kinds. ID and Kind are read-only for the
+// app: the server keeps the values it set, whatever Start or Finish writes
+// to them.
 type Pending struct {
 	// ID names the sign-in. During Start it is the state to send upstream,
 	// which the callback receives back. During Finish it is the id an app

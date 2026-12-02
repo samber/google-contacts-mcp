@@ -171,16 +171,8 @@ func (c *Client) GetTokenEndpointAuthSigningAlgorithm() string { return c.Signin
 // SaveClient inserts or replaces a client. CIMD rows also record the fetch
 // time. The authentication fields are kept only for private_key_jwt clients.
 func (s *Store) SaveClient(ctx context.Context, c *Client) error {
-	if c == nil || c.ID == "" {
-		return errors.New("mcpauth: save client: empty id")
-	}
-
-	if c.Source != ClientSourceCIMD && c.Source != ClientSourceDCR {
-		return fmt.Errorf("mcpauth: save client: unknown source %q", c.Source)
-	}
-
-	if c.AuthMethod != "" && c.AuthMethod != AuthMethodNone && c.AuthMethod != AuthMethodPrivateKeyJWT {
-		return fmt.Errorf("mcpauth: save client: unknown auth method %q", c.AuthMethod)
+	if err := checkClientRow(c); err != nil {
+		return err
 	}
 
 	method, alg, jwksURI, jwks, err := authColumns(c)
@@ -205,7 +197,12 @@ func (s *Store) SaveClient(ctx context.Context, c *Client) error {
 		fetchedAt = sql.NullInt64{Int64: now, Valid: true}
 	}
 
-	if _, err := s.db.ExecContext(ctx, `
+	db, err := s.outsideTx(ctx)
+	if err != nil {
+		return err
+	}
+
+	if _, err := db.ExecContext(ctx, `
 		INSERT INTO auth_clients (id, source, name, redirect_uris, token_endpoint_auth_method,
 			signing_alg, jwks, jwks_uri, fetched_at, expires_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -217,6 +214,24 @@ func (s *Store) SaveClient(ctx context.Context, c *Client) error {
 		c.ID, c.Source, c.Name, string(redirects), method, alg, jwks, jwksURI,
 		fetchedAt, nullUnix(c.ExpiresAt), now); err != nil {
 		return fmt.Errorf("mcpauth: save client: %w", err)
+	}
+
+	return nil
+}
+
+// checkClientRow refuses a client SaveClient cannot store: no id, or an
+// unknown source or authentication method.
+func checkClientRow(c *Client) error {
+	if c == nil || c.ID == "" {
+		return errors.New("mcpauth: save client: empty id")
+	}
+
+	if c.Source != ClientSourceCIMD && c.Source != ClientSourceDCR {
+		return fmt.Errorf("mcpauth: save client: unknown source %q", c.Source)
+	}
+
+	if c.AuthMethod != "" && c.AuthMethod != AuthMethodNone && c.AuthMethod != AuthMethodPrivateKeyJWT {
+		return fmt.Errorf("mcpauth: save client: unknown auth method %q", c.AuthMethod)
 	}
 
 	return nil
@@ -252,7 +267,12 @@ func (s *Store) ClientByID(ctx context.Context, id string) (*Client, error) {
 		expiresAt sql.NullInt64
 	)
 
-	err := s.db.QueryRowContext(ctx, `
+	db, err := s.outsideTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	err = db.QueryRowContext(ctx, `
 		SELECT source, name, redirect_uris, token_endpoint_auth_method, signing_alg, jwks, jwks_uri, expires_at
 		FROM auth_clients WHERE id = ?`, id).
 		Scan(&c.Source, &c.Name, &redirects, &c.AuthMethod, &c.SigningAlg, &jwks, &c.JWKSURI, &expiresAt)
@@ -286,7 +306,12 @@ func (s *Store) ClientByID(ctx context.Context, id string) (*Client, error) {
 // fetched again. It never touches tokens: a client row without tokens is only
 // a cache, and tokens that outlive it stay valid until their own expiry.
 func (s *Store) DeleteCachedDocument(ctx context.Context, id string) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM auth_clients WHERE id = ?`, id); err != nil {
+	db, err := s.outsideTx(ctx)
+	if err != nil {
+		return err
+	}
+
+	if _, err := db.ExecContext(ctx, `DELETE FROM auth_clients WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("mcpauth: delete cached document: %w", err)
 	}
 
@@ -320,9 +345,14 @@ func (s *Store) ClientAssertionJWTValid(ctx context.Context, jti string) error {
 		return err
 	}
 
+	db, err := s.outsideTx(ctx)
+	if err != nil {
+		return err
+	}
+
 	var one int
 
-	err = s.db.QueryRowContext(ctx,
+	err = db.QueryRowContext(ctx,
 		`SELECT 1 FROM auth_assertion_jtis WHERE jti_hash = ? AND expires_at >= ?`,
 		assertionHash(client, jti), s.now().Unix()).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -379,7 +409,12 @@ func (s *Store) SetClientAssertionJWT(ctx context.Context, jti string, exp time.
 		return fosite.ErrInvalidClient.WithHint("The client_assertion expires too far in the future.")
 	}
 
-	res, err := s.db.ExecContext(ctx, `
+	db, err := s.outsideTx(ctx)
+	if err != nil {
+		return err
+	}
+
+	res, err := db.ExecContext(ctx, `
 		INSERT INTO auth_assertion_jtis (jti_hash, expires_at, created_at) VALUES (?, ?, ?)
 		ON CONFLICT (jti_hash) DO UPDATE SET expires_at = excluded.expires_at
 		WHERE auth_assertion_jtis.expires_at < ?`,
@@ -425,9 +460,14 @@ func (s *Store) PurgeUnusedClients(ctx context.Context, usedBefore, neverUsedBef
 // not checked: an expired row stays until DeleteExpired, and a client that
 // held it is known all the same.
 func (s *Store) clientHoldsTokens(ctx context.Context, clientID string) (bool, error) {
+	db, err := s.outsideTx(ctx)
+	if err != nil {
+		return false, err
+	}
+
 	var one int
 
-	err := s.db.QueryRowContext(ctx,
+	err = db.QueryRowContext(ctx,
 		`SELECT 1 FROM auth_tokens WHERE client_id = ? AND active = 1 LIMIT 1`, clientID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -653,6 +693,11 @@ type txKey struct{}
 // errNoTx refuses a commit or rollback on a context BeginTX did not return.
 var errNoTx = errors.New("mcpauth: no transaction in context")
 
+// errOutsideOpenTx refuses a statement meant for the database while ctx
+// carries the transaction BeginTX opened: on the one-connection pool it
+// would wait for that transaction forever.
+var errOutsideOpenTx = errors.New("mcpauth: statement outside the open token transaction refused")
+
 // sqlConn is satisfied by *sql.DB and *sql.Tx.
 type sqlConn interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
@@ -663,14 +708,27 @@ type sqlConn interface {
 // Every token, code and grant statement runs through it: on a one-connection
 // pool, a statement outside the open transaction would wait for it forever.
 // The client lookup getToken reaches (ClientResolver, then ClientByID) and
-// the other client and assertion statements run on s.db: fosite v0.49 calls
-// none of them inside its transaction.
+// the other client and assertion statements run on the database through
+// outsideTx: fosite v0.49 calls none of them inside its transaction, and
+// outsideTx refuses one there with errOutsideOpenTx instead of blocking.
 func (s *Store) conn(ctx context.Context) sqlConn {
 	if tx, ok := ctx.Value(txKey{}).(*sql.Tx); ok {
 		return tx
 	}
 
 	return s.db
+}
+
+// outsideTx returns the database for a client or assertion statement, or
+// errOutsideOpenTx when ctx carries the transaction BeginTX opened: fosite
+// v0.49 never makes these calls inside it, and one there would block on the
+// connection the transaction holds.
+func (s *Store) outsideTx(ctx context.Context) (*sql.DB, error) {
+	if _, ok := ctx.Value(txKey{}).(*sql.Tx); ok {
+		return nil, errOutsideOpenTx
+	}
+
+	return s.db, nil
 }
 
 // inTx runs fn in the transaction BeginTX opened for ctx, which its owner
@@ -700,6 +758,11 @@ func (s *Store) inTx(ctx context.Context, op string, fn func(conn sqlConn) error
 
 	return nil
 }
+
+// fosite receives a *fositeStore, which gets these methods from its embedded
+// *Store; fosite runs a grant without a transaction when its storage does not
+// implement storage.Transactional.
+var _ storage.Transactional = (*fositeStore)(nil)
 
 // BeginTX implements storage.Transactional. fosite opens a transaction
 // around the storage calls of a code exchange, of a refresh and of a reuse

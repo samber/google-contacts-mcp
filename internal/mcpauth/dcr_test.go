@@ -6,10 +6,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"maps"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,6 +34,15 @@ const (
 	fieldSigningAlg = "token_endpoint_auth_signing_alg"
 	fieldClientName = "client_name"
 	fieldKeys       = "keys"
+	// maxKeyIDBytes is the longest kid a key set may carry.
+	maxKeyIDBytes = 256
+	// oversizeKeyCount RSA-4096 keys serialize to about 11 KiB, past the
+	// 8 KiB inline key set cap and within the 20 keys a set may hold.
+	oversizeKeyCount = 15
+	// rsaMaxBits is the largest RSA modulus a client key may have.
+	rsaMaxBits = 4096
+	// rsaPublicExponent is the exponent every real RSA key uses.
+	rsaPublicExponent = 65537
 )
 
 // reply is a registration answer whose body has been read and closed.
@@ -222,6 +233,8 @@ func TestDCR_RefusedMetadata(t *testing.T) {
 		"private jwks_uri":    privateKeyJWT(map[string]any{fieldJWKSURI: "https://10.0.0.1/k"}),
 		"private key in jwks": privateKeyJWT(map[string]any{fieldJWKS: map[string]any{fieldKeys: []any{privateJWK(t)}}}),
 		"empty jwks":          privateKeyJWT(map[string]any{fieldJWKS: map[string]any{fieldKeys: []any{}}}),
+		"long kid":            privateKeyJWT(map[string]any{fieldJWKS: map[string]any{fieldKeys: []any{longKidJWK(t)}}}),
+		"oversize jwks":       privateKeyJWT(map[string]any{fieldJWKS: map[string]any{fieldKeys: oversizeKeys(t)}}),
 		"no keys":             privateKeyJWT(nil),
 		"bad grant type":      {fieldRedirectURIs: []string{dcrRedirect}, "grant_types": []string{"client_credentials"}},
 		"bad response type":   {fieldRedirectURIs: []string{dcrRedirect}, "response_types": []string{"token"}},
@@ -391,6 +404,33 @@ func TestDCR_LogsNoClientMetadata(t *testing.T) {
 			t.Errorf("log record %+v carries request metadata", rec)
 		}
 	}
+}
+
+// longKidJWK returns a public P-256 key whose kid is one byte too long.
+func longKidJWK(t *testing.T) map[string]any {
+	t.Helper()
+
+	k := ecJWK(t, elliptic.P256())
+	k["kid"] = strings.Repeat("k", maxKeyIDBytes+1)
+
+	return k
+}
+
+// oversizeKeys returns signature keys whose set is larger than the inline
+// key set cap. The RSA moduli verify nothing, which registration never
+// checks, and avoid generating large keys.
+func oversizeKeys(t *testing.T) []any {
+	t.Helper()
+
+	n := new(big.Int).Lsh(big.NewInt(1), rsaMaxBits-1)
+	n.SetBit(n, 0, 1)
+
+	keys := make([]any, 0, oversizeKeyCount)
+	for range oversizeKeyCount {
+		keys = append(keys, publicJWK(t, &rsa.PublicKey{N: n, E: rsaPublicExponent}))
+	}
+
+	return keys
 }
 
 // privateJWK returns the JWK of a fresh P-256 key including its private part.

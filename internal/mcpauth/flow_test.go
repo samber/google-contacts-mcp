@@ -451,6 +451,56 @@ func TestUpstream_NonMCPKindNeverIssuesCode(t *testing.T) {
 	}
 }
 
+// TestUpstream_FinishCannotChangeKind pins that a sign-in keeps the kind it
+// started with when Finish rewrites Pending.Kind: a web sign-in turned into
+// an MCP one still ends with the app's answer, never with a code.
+func TestUpstream_FinishCannotChangeKind(t *testing.T) {
+	t.Parallel()
+
+	env := newFlowEnv(t, func(w http.ResponseWriter, r *http.Request, p *mcpauth.Pending) (mcpauth.FinishResult, error) {
+		p.Kind = mcpauth.KindMCP
+
+		http.Redirect(w, r, dashboardURL, http.StatusSeeOther)
+
+		return mcpauth.FinishResult{UserID: "web-user"}, nil
+	})
+	b := conformance.NewBrowser(t, env.srv.URL)
+
+	end := b.Follow(b.Get(loginPath + "?kind=" + kindWeb))
+	if loc := end.Location(); loc == nil || loc.String() != dashboardURL {
+		t.Fatalf("web sign-in ends on %d (Location %v), want the app's redirect to %s: %s", end.Status, loc, dashboardURL, end.Body)
+	}
+
+	if n := env.countTokens(t, rowCode, ""); n != 0 {
+		t.Fatalf("%d codes issued for a web sign-in, want 0", n)
+	}
+}
+
+// TestUpstream_FinishCannotChangeID pins that an app step is parked under
+// the id Finish was handed, whatever Finish leaves in Pending.ID.
+func TestUpstream_FinishCannotChangeID(t *testing.T) {
+	t.Parallel()
+
+	const (
+		stepMark = "step:"
+		forgedID = "forged-pending-id"
+		userID   = "user-app"
+	)
+
+	env := newFlowEnv(t, func(w http.ResponseWriter, _ *http.Request, p *mcpauth.Pending) (mcpauth.FinishResult, error) {
+		writeBody(t, w, stepMark+p.ID)
+		p.ID = forgedID
+
+		return mcpauth.FinishResult{AppStep: true}, nil
+	})
+	b := conformance.NewBrowser(t, env.srv.URL)
+
+	id := strings.TrimPrefix(env.approve(t, b).Body, stepMark)
+
+	wantNoRedirect(t, b.Post(stepPath, url.Values{fieldPending: {forgedID}, fieldUser: {userID}}), http.StatusBadRequest)
+	wantCodeRedirect(t, b.Post(stepPath, url.Values{fieldPending: {id}, fieldUser: {userID}}), env.srv.URL)
+}
+
 func TestUpstream_BeginSignInRefusesKinds(t *testing.T) {
 	t.Parallel()
 

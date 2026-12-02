@@ -13,7 +13,7 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](https://gi
 - Authorization requests: `state` at most 512 bytes, other parameters at most 4 KiB, no repeats (`resource` up to 4), checked before anything is stored.
 - A wrong `resource` answers `invalid_target` at the authorization and the token endpoints; a refused token request spends nothing, so its code or refresh token still works. No `resource` still yields the `/mcp` audience.
 - Unknown scopes are ignored, never refused; the product scope is granted and reported in the token response.
-- Client keys: RSA 2048-4096, EC P-256, at most 20.
+- Client keys: RSA 2048-4096, EC P-256, at most 20, `kid` at most 256 bytes; certificate fields (`x5c`, `x5u`, `x5t`, `x5t#S256`) are dropped. An inline set (DCR or CIMD `jwks`) is at most 8 KiB once normalized.
 - Client assertions: at most 8 KiB, `sub` equal to `client_id`, `iat` and `nbf` not in the future, `exp` at most 1 h ahead, `aud` the token endpoint URL or the issuer (exact), each `jti` once per client; checked before fosite. A public client sending an assertion or a secret is refused.
 - Fetches (CIMD, `jwks_uri`): SSRF guard, bounded size and time, cached, stale only on outage.
 - Refresh tokens rotate on every use. A refresh token presented again within 30 s of its first rotation gets a new pair, and the rest of its family is revoked; later, or once revoked, a reuse revokes the family.
@@ -23,7 +23,7 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](https://gi
 ## Upstream sign-in
 
 - `Config.CallbackPath` (under `/oauth/`) is the upstream callback; the sign-in is bound to the browser by a cookie on `/oauth`.
-- `Upstream.Start` redirects to the provider with `Pending.ID` as state; `Upstream.Finish` handles the callback and returns the user id, or an app step.
+- `Upstream.Start` redirects to the provider with `Pending.ID` as state; `Upstream.Finish` handles the callback and returns the user id, or an app step. Both may set app data; a change they make to `Pending.ID` or `Pending.Kind` is ignored.
 - An app step keeps the sign-in, with `Pending.SetAppData`, for 10 minutes in all. `Server.Resume` takes it once, hands its app data to the app's `finish`, and issues the code for the user id `finish` returns; an error from `finish` ends the sign-in.
 - The app's step form carries `Pending.ID` and posts to a route under `/oauth/`, where the browser binding cookie is sent.
 - `Server.BeginSignIn` starts a sign-in of the app's own kind; its callback goes to `Finish` and never yields a code.
@@ -37,7 +37,7 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](https://gi
 - A refresh token sent again within 30 s of its first rotation (an agent retrying after a timeout) gets a new pair. The window end is stored in whole seconds, so it lasts 29 to 30 s. Only the latest pair of a family lives: the pair the first use returned stops working, and its refresh token, never presented, counts as a reuse. A retry never extends the window.
 - A refresh token sent again past that window, or after its family was revoked or moved on, answers `invalid_grant` and revokes the whole family: the user signs in again. A thief replaying a token inside the window revokes the legitimate pair, whose next refresh then revokes the thief's.
 - A code or refresh token whose MAC does not verify under `Secret` or a rotated secret (its secret was removed, or it is forged) answers `invalid_grant`, never `invalid_request`: MCP clients start a new sign-in on it.
-- Each refresh rotates and stores the new pair in one transaction (the store implements fosite's `storage.Transactional`): concurrent refreshes of one family run one after the other and leave one pair, and a failed refresh keeps the presented token.
+- Each refresh rotates and stores the new pair in one transaction (the store implements fosite's `storage.Transactional`): concurrent refreshes of one family run one after the other and leave one pair, and a failed refresh keeps the presented token. A client or assertion statement reached inside that transaction fails at once, logged at error, instead of waiting for the one connection it holds.
 - `POST /oauth/revoke` (RFC 7009) authenticates the client as the token endpoint does; either token revokes the whole grant; a failing store answers 503, never a false 200.
 - `Server.Verifier()` goes into go-sdk's `auth.RequireBearerToken` on `/mcp`; `UserID(ctx)` reads the user in the handler.
 - Every token use resolves the token's client again. While the document of a CIMD client that holds tokens is refused or unreachable, `/mcp`, refresh and revoke answer 500 (`server_error`), never 401, so the client keeps its tokens; they work again once the document is valid. A client that holds no token is unknown: 401 `invalid_client`.
