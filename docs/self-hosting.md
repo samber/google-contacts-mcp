@@ -22,7 +22,7 @@ The server listens on `127.0.0.1:8080`, stores its database in `./data/google-co
 
 Plain `http` is accepted only for `localhost` and `127.0.0.1`. Claude and ChatGPT connect from their own cloud, so they cannot reach a server on your laptop: to try them, expose the server through an HTTPS tunnel and use the tunnel URL as `--base-url`, or deploy it on a server with a public HTTPS address.
 
-Prebuilt `tar.gz` archives for linux and darwin (amd64 and arm64) are attached to each [GitHub release](https://github.com/samber/google-contacts-mcp/releases), with a `checksums.txt` file. No Docker image is published.
+No prebuilt binary or Docker image is published today: build with `go install` or `make build` (`CGO_ENABLED=0` works).
 
 ## Commands
 
