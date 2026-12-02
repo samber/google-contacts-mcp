@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -789,40 +790,172 @@ func TestStore_ClientHoldsTokens(t *testing.T) {
 	}
 }
 
-// TestStore_ClientLookupInOpenTxFailsFast pins that a client lookup reached
-// inside fosite's transaction fails at once with errOutsideOpenTx, logged at
-// error, instead of waiting for the one connection that transaction holds.
-func TestStore_ClientLookupInOpenTxFailsFast(t *testing.T) {
-	t.Parallel()
+// openTxRefusalLog is part of the error record fositeStore leaves for a
+// client or assertion statement refused inside the open token transaction.
+const openTxRefusalLog = "inside the open token transaction refused"
 
-	// lookupDeadline bounds a lookup that waits for the held connection, so a
-	// regression fails the test instead of hanging the suite.
+// openTokenTx opens fosite's token transaction on a fresh store holding
+// testClientA and its token pair, under a deadline: a statement that waits
+// for the connection the transaction holds fails the test instead of
+// hanging the suite. It returns the fosite storage, the transaction's
+// context and the buffer its JSON logs go to.
+func openTokenTx(t *testing.T) (*fositeStore, context.Context, *bytes.Buffer) {
+	t.Helper()
+
+	// lookupDeadline bounds a statement that waits for the held connection.
 	const lookupDeadline = 5 * time.Second
 
 	s, _, clock := openTestStore(t)
 	saveClient(t, s, testClientA)
 	issuePair(t, s, newRequest(testFamily, testClientA, "u1"), "a0", "r0")
 
-	var logs bytes.Buffer
-
-	log := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logs := new(bytes.Buffer)
+	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	f := &fositeStore{Store: s, clients: newClientResolver(s, nil, log, noopMetrics{}, clock.now), log: log}
 
 	ctx, cancel := context.WithTimeout(t.Context(), lookupDeadline)
-	defer cancel()
+	t.Cleanup(cancel)
 
 	txCtx, err := f.BeginTX(ctx)
 	if err != nil {
 		t.Fatalf("BeginTX: %v", err)
 	}
 
-	defer func() { _ = f.Rollback(txCtx) }()
+	t.Cleanup(func() { _ = f.Rollback(txCtx) })
 
-	if _, err := f.GetRefreshTokenSession(txCtx, "r0", nil); !errors.Is(err, errOutsideOpenTx) {
-		t.Fatalf("GetRefreshTokenSession = %v, want errOutsideOpenTx", err)
+	return f, txCtx, logs
+}
+
+// wantOpenTxRefusalLogged fails unless logs hold the error record of a
+// statement refused inside the open token transaction.
+func wantOpenTxRefusalLogged(t *testing.T, logs *bytes.Buffer) {
+	t.Helper()
+
+	dec := json.NewDecoder(bytes.NewReader(logs.Bytes()))
+
+	for dec.More() {
+		var rec struct {
+			Level string `json:"level"`
+			Msg   string `json:"msg"`
+		}
+
+		if err := dec.Decode(&rec); err != nil {
+			t.Fatalf("decode log record: %v", err)
+		}
+
+		if rec.Level == slog.LevelError.String() && strings.Contains(rec.Msg, openTxRefusalLog) {
+			return
+		}
 	}
 
-	if !strings.Contains(logs.String(), `"level":"ERROR"`) {
-		t.Fatalf("logs = %s, want an error record", logs.String())
+	t.Fatalf("logs = %s, want an error record of a statement refused inside the open token transaction", logs.String())
+}
+
+// TestStore_StatementsInOpenTxFailFast pins that each client or assertion
+// statement that runs on the database fails at once with errOutsideOpenTx
+// when ctx carries fosite's transaction, instead of waiting for the one
+// connection that transaction holds.
+func TestStore_StatementsInOpenTxFailFast(t *testing.T) {
+	t.Parallel()
+
+	// assertionJTI is a client assertion id no store has seen.
+	const assertionJTI = "jti-open-tx"
+
+	for name, run := range map[string]func(s *Store, ctx context.Context) error{
+		"ClientByID": func(s *Store, ctx context.Context) error {
+			_, err := s.ClientByID(ctx, testClientA)
+
+			return err
+		},
+		"SaveClient": func(s *Store, ctx context.Context) error {
+			return s.SaveClient(ctx, &Client{
+				ID: testClientB, Source: ClientSourceCIMD, Name: "c", RedirectURIs: []string{"https://x.example.com/cb"},
+			})
+		},
+		"DeleteCachedDocument": func(s *Store, ctx context.Context) error {
+			return s.DeleteCachedDocument(ctx, testClientA)
+		},
+		"clientHoldsTokens": func(s *Store, ctx context.Context) error {
+			_, err := s.clientHoldsTokens(ctx, testClientA)
+
+			return err
+		},
+		"ClientAssertionJWTValid": func(s *Store, ctx context.Context) error {
+			return s.ClientAssertionJWTValid(WithAssertionClient(ctx, testClientA), assertionJTI)
+		},
+		"SetClientAssertionJWT": func(s *Store, ctx context.Context) error {
+			return s.SetClientAssertionJWT(WithAssertionClient(ctx, testClientA), assertionJTI, testNow.Add(time.Minute))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f, txCtx, _ := openTokenTx(t)
+
+			if err := run(f.Store, txCtx); !errors.Is(err, errOutsideOpenTx) {
+				t.Fatalf("%s = %v, want errOutsideOpenTx", name, err)
+			}
+		})
 	}
+}
+
+// TestFositeStore_OpenTxRefusalLogged pins that each fosite storage entry
+// point reaching a refused statement inside the open token transaction
+// answers at once and logs the refusal at error.
+func TestFositeStore_OpenTxRefusalLogged(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// assertionJTI is a client assertion id no store has seen.
+		assertionJTI = "jti-open-tx"
+		// dcrClientID is a registered (DCR) client id: not an https URL.
+		dcrClientID = "dcr-client"
+	)
+
+	for name, run := range map[string]func(f *fositeStore, ctx context.Context) error{
+		"token lookup": func(f *fositeStore, ctx context.Context) error {
+			_, err := f.GetRefreshTokenSession(ctx, "r0", nil)
+
+			return err
+		},
+		"GetClient, registered client": func(f *fositeStore, ctx context.Context) error {
+			_, err := f.GetClient(ctx, dcrClientID)
+
+			return err
+		},
+		"GetClient, CIMD client": func(f *fositeStore, ctx context.Context) error {
+			_, err := f.GetClient(ctx, testClientA)
+
+			return err
+		},
+		"SetClientAssertionJWT": func(f *fositeStore, ctx context.Context) error {
+			return f.SetClientAssertionJWT(WithAssertionClient(ctx, testClientA), assertionJTI, testNow.Add(time.Minute))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f, txCtx, logs := openTokenTx(t)
+
+			if err := run(f, txCtx); !errors.Is(err, errOutsideOpenTx) {
+				t.Fatalf("%s = %v, want errOutsideOpenTx", name, err)
+			}
+
+			wantOpenTxRefusalLogged(t, logs)
+		})
+	}
+
+	// The jti check is advisory: fosite would read any error from it as a
+	// replay, so the refusal is logged and the check passes.
+	t.Run("ClientAssertionJWTValid", func(t *testing.T) {
+		t.Parallel()
+
+		f, txCtx, logs := openTokenTx(t)
+
+		if err := f.ClientAssertionJWTValid(WithAssertionClient(txCtx, testClientA), assertionJTI); err != nil {
+			t.Fatalf("ClientAssertionJWTValid = %v, want nil", err)
+		}
+
+		wantOpenTxRefusalLogged(t, logs)
+	})
 }

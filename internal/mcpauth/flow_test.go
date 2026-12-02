@@ -41,6 +41,8 @@ const (
 	kindWebStep = "webstep"
 	// dashboardURL is where a web sign-in ends, off the server's origin.
 	dashboardURL = "https://site.example.com/dashboard"
+	// webUserID is the user a web sign-in of the app's own kind ends with.
+	webUserID = "web-user"
 	// startedMark is what the scripted upstream appends to the app data at Start.
 	startedMark = "+started"
 	// loginAppData is the app data every BeginSignIn of the test mux passes.
@@ -77,7 +79,9 @@ type finishCall struct{ id, kind, appData string }
 type scriptedUpstream struct {
 	mu     sync.Mutex
 	finish finishFunc
-	calls  []finishCall
+	// start, when set, runs at the end of Start, once the redirect is written.
+	start func(p *mcpauth.Pending)
+	calls []finishCall
 }
 
 func (u *scriptedUpstream) Start(w http.ResponseWriter, r *http.Request, p *mcpauth.Pending) error {
@@ -85,7 +89,23 @@ func (u *scriptedUpstream) Start(w http.ResponseWriter, r *http.Request, p *mcpa
 	q := url.Values{"state": {p.ID}, paramCode: {"upstream-code"}}
 	http.Redirect(w, r, conformance.CallbackPath+"?"+q.Encode(), http.StatusSeeOther)
 
+	u.mu.Lock()
+	start := u.start
+	u.mu.Unlock()
+
+	if start != nil {
+		start(p)
+	}
+
 	return nil
+}
+
+// onStart makes Start run fn on the pending sign-in after writing its redirect.
+func (u *scriptedUpstream) onStart(fn func(p *mcpauth.Pending)) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	u.start = fn
 }
 
 func (u *scriptedUpstream) Finish(w http.ResponseWriter, r *http.Request, p *mcpauth.Pending) (mcpauth.FinishResult, error) {
@@ -408,7 +428,7 @@ func TestUpstream_NonMCPKindNeverIssuesCode(t *testing.T) {
 
 		http.Redirect(w, r, dashboardURL, http.StatusSeeOther)
 
-		return mcpauth.FinishResult{UserID: "web-user"}, nil
+		return mcpauth.FinishResult{UserID: webUserID}, nil
 	})
 	b := conformance.NewBrowser(t, env.srv.URL)
 
@@ -432,7 +452,7 @@ func TestUpstream_NonMCPKindNeverIssuesCode(t *testing.T) {
 		t.Fatalf("Finish calls = %+v, want %+v", calls, want)
 	}
 
-	wantNoRedirect(t, b.Post(stepPath, url.Values{fieldPending: {calls[1].id}, fieldUser: {"web-user"}}), http.StatusBadRequest)
+	wantNoRedirect(t, b.Post(stepPath, url.Values{fieldPending: {calls[1].id}, fieldUser: {webUserID}}), http.StatusBadRequest)
 
 	if steps := env.resumedSteps(); len(steps) != 0 {
 		t.Errorf("Resume handed %q to the app for a sign-in of its own kind, want nothing", steps)
@@ -451,6 +471,51 @@ func TestUpstream_NonMCPKindNeverIssuesCode(t *testing.T) {
 	}
 }
 
+// TestUpstream_StartCannotChangeIDOrKind pins that a sign-in keeps the id and
+// kind it started with when Start rewrites them: the callback finds the MCP
+// sign-in under the state Start sent, and a web sign-in turned into an MCP
+// one still ends with the app's answer.
+func TestUpstream_StartCannotChangeIDOrKind(t *testing.T) {
+	t.Parallel()
+
+	t.Run("id", func(t *testing.T) {
+		t.Parallel()
+
+		// forgedStartID is what Start leaves in Pending.ID after sending the real one upstream.
+		const forgedStartID = "forged-start-id"
+
+		env := newFlowEnv(t, finishAs("user-1"))
+		env.up.onStart(func(p *mcpauth.Pending) { p.ID = forgedStartID })
+
+		wantCodeRedirect(t, env.approve(t, conformance.NewBrowser(t, env.srv.URL)), env.srv.URL)
+	})
+
+	t.Run("kind", func(t *testing.T) {
+		t.Parallel()
+
+		env := newFlowEnv(t, func(w http.ResponseWriter, r *http.Request, _ *mcpauth.Pending) (mcpauth.FinishResult, error) {
+			http.Redirect(w, r, dashboardURL, http.StatusSeeOther)
+
+			return mcpauth.FinishResult{UserID: webUserID}, nil
+		})
+		env.up.onStart(func(p *mcpauth.Pending) { p.Kind = mcpauth.KindMCP })
+		b := conformance.NewBrowser(t, env.srv.URL)
+
+		end := b.Follow(b.Get(loginPath + "?kind=" + kindWeb))
+		if loc := end.Location(); loc == nil || loc.String() != dashboardURL {
+			t.Fatalf("web sign-in ends on %d (Location %v), want the app's redirect to %s: %s", end.Status, loc, dashboardURL, end.Body)
+		}
+
+		if calls := env.up.finishCalls(); len(calls) != 1 || calls[0].kind != kindWeb {
+			t.Fatalf("Finish calls = %+v, want one %s call", calls, kindWeb)
+		}
+
+		if n := env.countTokens(t, rowCode, ""); n != 0 {
+			t.Fatalf("%d codes issued for a web sign-in, want 0", n)
+		}
+	})
+}
+
 // TestUpstream_FinishCannotChangeKind pins that a sign-in keeps the kind it
 // started with when Finish rewrites Pending.Kind: a web sign-in turned into
 // an MCP one still ends with the app's answer, never with a code.
@@ -462,7 +527,7 @@ func TestUpstream_FinishCannotChangeKind(t *testing.T) {
 
 		http.Redirect(w, r, dashboardURL, http.StatusSeeOther)
 
-		return mcpauth.FinishResult{UserID: "web-user"}, nil
+		return mcpauth.FinishResult{UserID: webUserID}, nil
 	})
 	b := conformance.NewBrowser(t, env.srv.URL)
 
@@ -504,7 +569,7 @@ func TestUpstream_FinishCannotChangeID(t *testing.T) {
 func TestUpstream_BeginSignInRefusesKinds(t *testing.T) {
 	t.Parallel()
 
-	env := newFlowEnv(t, finishAs("web-user"))
+	env := newFlowEnv(t, finishAs(webUserID))
 
 	for _, kind := range []string{mcpauth.KindMCP, "", "Web Login", strings.Repeat("k", 33)} {
 		rec := httptest.NewRecorder()
