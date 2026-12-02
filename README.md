@@ -90,7 +90,7 @@ Every contact the task touches lands in the "Email signatures" group, so you can
 - **Search lags behind writes.** Google's search index updates a few minutes after a write. Fresh contacts may be missing from `search_contacts`, and two quick `upsert_contact_by_email` calls for the same new address can create duplicates.
 - **Testing mode.** Until your Google app is verified, max 100 test users, each reconnecting every 7 days.
 - **Revoked Google access.** The server notices only on its next Google call for that user. It then deletes the user's data, and the tool fails with "Google access was revoked; reconnect this connector". Reconnect every assistant of that user.
-- **Rate limits.** Each user gets X read and Y write calls per minute. Over the limit, the tool returns "rate limited, retry after 12s".
+- **Rate limits.** Each user gets a per-minute budget of read calls and of write calls, set by the operator (defaults in [Self-hosting](docs/self-hosting.md#configuration)). Over a limit, the tool returns "rate limited, retry after Ns".
 
 ## 👮 Security
 
