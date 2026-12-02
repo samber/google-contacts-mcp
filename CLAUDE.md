@@ -15,6 +15,7 @@
 - `internal/contacts`: contact model, People API mapping, enrich/merge rules, typed errors.
 - `internal/crypto`: rotatable AES-256-GCM keyring (`keyid:base64`).
 - `internal/google`: Google OAuth exchange, per-user token source, People API client.
+- `internal/mcpauth`: shared OAuth authorization server package, canonical copy. Copied byte-identical (import prefix aside) into trakt-mcp and car-mcp. `SOURCE` records the tree hash; `TestTreeMatchesSource` fails on a local edit.
 - `internal/jobs`: per-minute flush of batched `last_seen_at` (`TouchUser` only writes memory; `Store.Close` flushes too), hourly expired-row cleanup, daily 180-day inactive-user purge (guarded against reconnects), purge of clients unused 180 days or never used after 24 h.
 - `internal/limits`: per-user read/write token buckets, per-user write lock.
 - `internal/oauth`: authorization server: metadata, CIMD, DCR, consent, Google callback, token, revoke. `jwks.go` holds key-set validation and the SSRF-guarded `jwks_uri` fetcher for `private_key_jwt` clients. `checkAuthorizeShape` (`flow.go`) refuses a repeated or oversized authorization parameter before anything is stored.
@@ -38,7 +39,7 @@ make test             # go test -race -v ./...
 
 Run `make plugin-openai` whenever anything in `plugin/openai/` changes, or a tool name, title or description changes. Bump `version` in `plugin/openai/.agent-plugin/plugin.json` first: OpenAI rejects a changed package with an old version. Then upload `dist/google-contacts-openai-plugin.zip` in the OpenAI portal.
 
-Other `make` targets: `build`, `coverage` (writes `cover.out`, `cover.html`), `bench`, `watch-test`, `tools`, `lint-fix`, `audit`, `outdated`, `weight`.
+Other `make` targets: `build`, `coverage` (writes `cover.out`, `cover.html`), `bench`, `watch-test`, `tools`, `lint-fix`, `mcpauth-source`, `audit`, `outdated`, `weight`.
 
 ## CI and automation
 
@@ -47,6 +48,12 @@ Other `make` targets: `build`, `coverage` (writes `cover.out`, `cover.html`), `b
 - `.github/workflows/security.yml`: push to `main`, PRs, weekly cron, manual; Bearer, CodeQL, two Trivy jobs (ignore list in `.trivyignore`, empty). `govulncheck` job commented out.
 - `.github/workflows/release.yml`: manual dispatch with a `semver` input (owner only); runs `make test`, tags, creates a GitHub release. Publishes no binary and no Docker image.
 - `.github/workflows/dependabot-automerge.yaml`: auto-merge (squash) of Dependabot `github_actions` PRs only.
+
+## Shared package rule
+
+- Edit `internal/mcpauth` only in this repository: the other copies are overwritten on every sync.
+- After an edit: commit it, run `make mcpauth-source`, commit `SOURCE`, then run `scripts/sync-mcpauth.sh <target-module-root> <target-import-prefix>` for each target.
+- The script refuses uncommitted changes or a stale `SOURCE`, replaces the target directory wholesale and rewrites the import prefix.
 
 ## Domain jargon
 
