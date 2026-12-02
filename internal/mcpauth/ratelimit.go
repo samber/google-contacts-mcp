@@ -1,15 +1,28 @@
 package mcpauth
 
 import (
+	"math"
+	"strconv"
 	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
 )
 
-// minRetryAfter is the smallest wait take reports: Retry-After counts whole
-// seconds and 0 would invite an immediate retry.
-const minRetryAfter = time.Second
+const (
+	// minRetryAfter is the smallest wait take reports: Retry-After counts whole
+	// seconds and 0 would invite an immediate retry.
+	minRetryAfter = time.Second
+	// clientCreateRate and clientCreateBurst bound how fast unauthenticated
+	// callers can make this server write client rows through registration: a
+	// real MCP client registers once per install, so 5 per second with a burst
+	// of 20 never slows real use but caps a flood at about 430 000 rows a day,
+	// which the never-used purge then removes.
+	clientCreateRate  rate.Limit = 5
+	clientCreateBurst int        = 20
+	// headerRetryAfter tells a refused caller when to try again.
+	headerRetryAfter = "Retry-After"
+)
 
 // bucket is a global token bucket shared by every caller.
 type bucket struct {
@@ -42,4 +55,9 @@ func (b *bucket) take(now time.Time) (bool, time.Duration) {
 	}
 
 	return true, 0
+}
+
+// retryAfterValue formats d as whole seconds, rounded up, for Retry-After.
+func retryAfterValue(d time.Duration) string {
+	return strconv.FormatInt(int64(math.Ceil(max(d, minRetryAfter).Seconds())), 10)
 }

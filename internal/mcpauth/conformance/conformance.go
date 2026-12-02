@@ -34,6 +34,13 @@ func Run(t *testing.T, f Factory) {
 	t.Run("Discovery/AuthorizationServerMetadata", func(t *testing.T) { caseASMetadata(t, f) })
 	t.Run("Discovery/ProtectedResourceBothPaths", func(t *testing.T) { caseResourceMetadata(t, f) })
 	t.Run("Discovery/UnauthenticatedMCPChallenge", func(t *testing.T) { caseMCPChallenge(t, f) })
+
+	t.Run("DCR/PublicClient", func(t *testing.T) { caseDCRPublicClient(t, f) })
+	t.Run("DCR/PrivateKeyJWTInlineJWKS", func(t *testing.T) { caseDCRPrivateKeyJWTInlineJWKS(t, f) })
+	t.Run("DCR/PrivateKeyJWTJWKSURI", func(t *testing.T) { caseDCRPrivateKeyJWTJWKSURI(t, f) })
+	t.Run("DCR/ClientSecretRefused", func(t *testing.T) { caseDCRClientSecretRefused(t, f) })
+	t.Run("DCR/Disabled", func(t *testing.T) { caseDCRDisabled(t, f) })
+	t.Run("DCR/RedirectRules", func(t *testing.T) { caseDCRRedirectRules(t, f) })
 }
 
 func baseConfig() mcpauth.Config {

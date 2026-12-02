@@ -28,6 +28,8 @@ type Server struct {
 	clients *ClientResolver
 	// keys fetches the key sets named by clients' jwks_uri.
 	keys *jwksFetcher
+	// registrations is the global budget of registration requests.
+	registrations *bucket
 }
 
 // New validates cfg and builds the server.
@@ -66,6 +68,8 @@ func New(cfg Config, st *Store, up Upstream) (*Server, error) {
 		cfg: cfg, st: st, up: up, log: cfg.Logger,
 		clients: newClientResolver(st, docs, cfg.Logger, cfg.Metrics, cfg.Now),
 		keys:    newJWKSFetcher(newGuardedClient(guard, cfg.Now), cfg.Logger, cfg.Metrics, cfg.Now),
+
+		registrations: newBucket(clientCreateRate, clientCreateBurst),
 	}, nil
 }
 
@@ -121,6 +125,10 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+pathASMetadata, s.serveASMetadata)
 	mux.Handle(pathResourceMetadata, prm)
 	mux.Handle(pathResourceMetadata+pathMCP, prm)
+
+	if s.cfg.EnableDCR {
+		mux.HandleFunc("POST "+pathRegister, s.serveRegister)
+	}
 }
 
 // Clients returns the resolver fosite looks clients up with.
