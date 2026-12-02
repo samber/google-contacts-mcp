@@ -56,15 +56,29 @@ Other `make` targets: `build`, `coverage` (writes `cover.out`, `cover.html`), `b
 
 ## Shared package rule
 
-- Edit `internal/mcpauth` only in this repository: the other copies are overwritten on every sync.
-- After an edit:
-  1. Run `make mcpauth-source`.
-  2. Run the gates.
-  3. Commit the edit and `SOURCE` together.
-  4. Run `scripts/sync-mcpauth.sh <target-module-root> <target-import-prefix>` for each target.
-- `SOURCE` holds `commit` and `tree`. Only `tree` is checked. In GC, `commit` is the base the edit sits on (informational, outside the hash); copies get GC's HEAD at sync time.
+- Edit `internal/mcpauth` only in this repository: a copy is replaced wholesale at each copy.
+- `SOURCE` holds `commit` and `tree`. Only `tree` is checked (`TestTreeMatchesSource`). In GC, `commit` is the base the edit sits on (informational, outside the hash); a copy gets GC's HEAD.
 - Hidden files (`.DS_Store`) are neither hashed nor copied.
-- The script refuses: a target that is GC or lies inside it, a prefix not ending in `/internal/mcpauth`, a target `go.mod` whose module differs from the prefix, uncommitted changes, a stale `SOURCE`. It then replaces the target directory wholesale and rewrites the import prefix.
+- Copy by hand, once per target. The commands run on GNU and BSD/macOS. Targets: trakt-mcp (`internal/mcpauth`, prefix `github.com/samber/trakt-mcp/internal/mcpauth`) and car-mcp (`tesla/internal/mcpauth`, prefix `github.com/samber/car-mcp/tesla/internal/mcpauth`).
+  1. In GC: edit `internal/mcpauth`, run `make mcpauth-source`, run the gates, commit the edit and `SOURCE` together.
+  2. In the target module root, replace the directory with GC's, hidden files excluded:
+     ```sh
+     GC=/path/to/google-contacts-mcp
+     DST=internal/mcpauth                                  # car-mcp: tesla/internal/mcpauth
+     rm -rf "$DST" && mkdir -p "$(dirname "$DST")" && cp -R "$GC/internal/mcpauth" "$DST"
+     find "$DST" -mindepth 1 -name '.*' -prune -exec rm -rf {} +
+     ```
+  3. Rewrite the import prefix in every file of the copy:
+     ```sh
+     OLD=github.com/samber/google-contacts-mcp/internal/mcpauth \
+     NEW=github.com/samber/trakt-mcp/internal/mcpauth \
+     find "$DST" -type f -exec perl -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/g' {} +
+     ```
+  4. Set the `commit` line of the copy's `SOURCE` to GC's HEAD; keep the `tree` line:
+     ```sh
+     perl -pi -e "s/^commit .*/commit $(git -C "$GC" rev-parse HEAD)/" "$DST/SOURCE"
+     ```
+  5. Run `go mod tidy` if the package gained a dependency, then the target's gates. `TestTreeMatchesSource` passes only on an untouched copy: never edit the copy after step 4.
 
 ## Domain jargon
 

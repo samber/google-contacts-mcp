@@ -218,4 +218,4 @@ GC side: `internal/googleauth/` (Google upstream adapter), `internal/brand/` (em
 
 ## After this plan
 
-- Plan 2 (trakt-mcp) and plan 3 (car-mcp): copy with `scripts/sync-mcpauth.sh`, write the Trakt and Tesla upstream adapters (Tesla: e-mail app step and `/web/login` through `BeginSignIn`), branding, the switch migration, docs. Before writing them, run the conformance suite against each server's current wiring (report only, not committed) to list the behaviour changes each switch brings.
+- Plan 2 (trakt-mcp) and plan 3 (car-mcp): copy by hand (GC CLAUDE.md, "Shared package rule"), write the Trakt and Tesla upstream adapters (Tesla: e-mail app step and `/web/login` through `BeginSignIn`), branding, the switch migration, docs. Before writing them, run the conformance suite against each server's current wiring (report only, not committed) to list the behaviour changes each switch brings.

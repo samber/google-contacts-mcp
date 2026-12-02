@@ -77,7 +77,7 @@ func TestTreeMatchesSource(t *testing.T) {
 	}
 
 	if want := sourceTree(t); got != want {
-		t.Fatalf("internal/mcpauth was edited in place: edit it in google-contacts-mcp and run scripts/sync-mcpauth.sh\n got tree %s\nwant tree %s", got, want)
+		t.Fatalf("internal/mcpauth was edited in place: edit it in google-contacts-mcp, run make mcpauth-source, then copy it again\n got tree %s\nwant tree %s", got, want)
 	}
 }
 

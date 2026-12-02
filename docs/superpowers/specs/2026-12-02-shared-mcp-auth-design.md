@@ -115,7 +115,7 @@ The consent page is the one screen every user sees while connecting an assistant
 ## Copies and the edit guard
 
 - GC holds the canonical copy. Changes are made there only.
-- A script in GC copies the package tree into a target checkout of TR or car-mcp (`tesla/internal/mcpauth/`), rewriting only the import path prefix.
+- The package tree is copied by hand into a target checkout of TR or car-mcp (`tesla/internal/mcpauth/`), rewriting only the import path prefix. The procedure is written once in GC's CLAUDE.md, "Shared package rule".
 - Each copy holds a `SOURCE` file: the canonical commit and a hash of the package's files with the import prefix normalized. A test inside the package recomputes the hash and fails on mismatch, so `make test` catches a local edit in any repository.
 - CLAUDE.md in each repository states the rule, and the jargon block on CIMD, DCR, `private_key_jwt` and PKCE becomes one text that points to the package README.
 
