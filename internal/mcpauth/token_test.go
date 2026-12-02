@@ -2,6 +2,7 @@ package mcpauth_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -26,6 +27,8 @@ const (
 	otherResource = "https://other.example.com/mcp"
 	// rowAccess is the kind of an access token row.
 	rowAccess = "access"
+	// errCodeInvalidGrant is the RFC 6749 error of a code or refresh token refused.
+	errCodeInvalidGrant = "invalid_grant"
 	// verifierUnavailable is the fixed text a verifier failure of the server answers.
 	verifierUnavailable = "token verification is temporarily unavailable"
 )
@@ -38,10 +41,7 @@ func (e *flowEnv) signIn(t *testing.T) (string, string) {
 	back := e.approve(t, conformance.NewBrowser(t, e.srv.URL))
 	wantCodeRedirect(t, back, e.srv.URL)
 
-	a := e.post(t, tokenPath, url.Values{
-		fieldGrantType: {"authorization_code"}, paramCode: {back.Location().Query().Get(paramCode)},
-		"redirect_uri": {flowRedirect}, "code_verifier": {flowVerifier}, fieldClientID: {flowClientID},
-	})
+	a := e.post(t, tokenPath, codeForm(back.Location().Query().Get(paramCode)))
 
 	access, _ := a.doc["access_token"].(string)
 	refresh, _ := a.doc[fieldRefreshToken].(string)
@@ -183,6 +183,14 @@ func (e *flowEnv) editAccessRow(t *testing.T, edit func(req map[string]any)) {
 	}
 }
 
+// codeForm is a code exchange of the flow client for code.
+func codeForm(code string) url.Values {
+	return url.Values{
+		fieldGrantType: {mcpauth.GrantAuthorizationCode}, paramCode: {code},
+		"redirect_uri": {flowRedirect}, "code_verifier": {flowVerifier}, fieldClientID: {flowClientID},
+	}
+}
+
 // refreshForm is a refresh request of the flow client for refresh.
 func refreshForm(refresh string) url.Values {
 	return url.Values{fieldGrantType: {grantRefresh}, fieldRefreshToken: {refresh}, fieldClientID: {flowClientID}}
@@ -318,7 +326,7 @@ func TestToken_RefreshReuseLogged(t *testing.T) {
 		t.Fatalf("refresh with the retry's token = %d %s, want 200", a.status, a.raw)
 	}
 
-	env.post(t, tokenPath, form).wantError(t, http.StatusBadRequest, "invalid_grant")
+	env.post(t, tokenPath, form).wantError(t, http.StatusBadRequest, errCodeInvalidGrant)
 
 	wantRecord(t, env.logs, slog.LevelWarn, func(r conformance.LogRecord) bool {
 		return r.Attrs["client_id"] == flowClientID && strings.Contains(r.Message, "reuse") && !r.Contains(refresh)
@@ -329,7 +337,8 @@ func TestToken_RefreshReuseLogged(t *testing.T) {
 // restart with a new Secret and the old one in RotatedSecrets, the tokens
 // signed under the old secret still work, and a refresh returns a pair signed
 // with the new one. After a restart with the new Secret alone, the old tokens
-// are refused, without harm to their grant.
+// are refused, the refresh token with invalid_grant, without harm to their
+// grant.
 func TestToken_RotatedSecretKeepsTokens(t *testing.T) {
 	t.Parallel()
 
@@ -344,9 +353,8 @@ func TestToken_RotatedSecretKeepsTokens(t *testing.T) {
 		t.Fatalf("/mcp with an old token and no rotated secret = %d %s, want 401", a.status, a.raw)
 	}
 
-	// fosite finds the token by its signature, then refuses its MAC as a
-	// malformed request.
-	postAt(t, newOnly.URL, tokenPath, refreshForm(refresh)).wantError(t, http.StatusBadRequest, "invalid_request")
+	// invalid_grant, not invalid_request: MCP clients sign in again on it.
+	postAt(t, newOnly.URL, tokenPath, refreshForm(refresh)).wantError(t, http.StatusBadRequest, errCodeInvalidGrant)
 
 	rotated := env.restart(t, func(c *mcpauth.Config) {
 		c.Secret, c.RotatedSecrets = newSecret, [][]byte{oldSecret}
@@ -364,6 +372,45 @@ func TestToken_RotatedSecretKeepsTokens(t *testing.T) {
 	}
 
 	pairOf(t, postAt(t, newOnly.URL, tokenPath, refreshForm(nextRefresh)))
+}
+
+// TestToken_UnverifiableGrantIsInvalidGrant checks that a code or refresh
+// token whose MAC this server cannot verify answers 400 invalid_grant, on
+// which MCP clients sign in again: a code signed under a secret no longer
+// listed, and refresh tokens that are garbage, or that carry the signature of
+// a real one under a forged or empty key part. The real refresh token keeps
+// working.
+func TestToken_UnverifiableGrantIsInvalidGrant(t *testing.T) {
+	t.Parallel()
+
+	env := newFlowEnv(t, finishAs("user-1"))
+
+	back := env.approve(t, conformance.NewBrowser(t, env.srv.URL))
+	wantCodeRedirect(t, back, env.srv.URL)
+
+	newOnly := env.restart(t, func(c *mcpauth.Config) { c.Secret = []byte(strings.Repeat("n", mcpauth.MinSecretBytes)) })
+	postAt(t, newOnly.URL, tokenPath, codeForm(back.Location().Query().Get(paramCode))).
+		wantError(t, http.StatusBadRequest, errCodeInvalidGrant)
+
+	_, refresh := env.signIn(t)
+
+	// An HMAC-SHA512/256 token is "<key>.<signature>", both base64url; the
+	// store finds a token by its signature alone.
+	_, signature, _ := strings.Cut(strings.TrimPrefix(refresh, "ory_rt_"), ".")
+	forgedKey := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("f", mcpauth.MinSecretBytes)))
+
+	for name, garbage := range map[string]string{
+		"no signature":      "not-a-token",
+		"unknown signature": "a.b",
+		"forged key":        forgedKey + "." + signature,
+		"empty key":         "." + signature,
+	} {
+		if a := env.post(t, tokenPath, refreshForm(garbage)); a.status != http.StatusBadRequest || a.doc["error"] != errCodeInvalidGrant {
+			t.Errorf("%s refresh token: answer = %d %s, want 400 %s", name, a.status, a.raw, errCodeInvalidGrant)
+		}
+	}
+
+	pairOf(t, env.post(t, tokenPath, refreshForm(refresh)))
 }
 
 // TestToken_UnparsableFormRefused checks that a body that does not parse as

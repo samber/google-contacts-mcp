@@ -29,6 +29,9 @@ var (
 	// errBadForm refuses a token request body that does not parse as a form,
 	// or is larger than maxFormBody.
 	errBadForm = fosite.ErrInvalidRequest.WithHint("The request body is not a valid form.")
+	// errUnverifiableGrant answers a code or refresh token whose MAC does not
+	// verify (see unverifiableGrant).
+	errUnverifiableGrant = fosite.ErrInvalidGrant.WithHint("The authorization code or refresh token cannot be verified.")
 )
 
 // serveToken serves POST /oauth/token. The resource check runs first, before
@@ -90,8 +93,34 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 
 // refuseToken logs and answers a refused token request.
 func (s *Server) refuseToken(ctx context.Context, w http.ResponseWriter, r *http.Request, ar fosite.AccessRequester, err error) {
+	err = unverifiableGrant(r.PostForm.Get(paramGrantType), err)
+
 	s.logTokenError(ctx, r, ar, err)
 	s.provider.WriteAccessError(ctx, w, ar, err)
+}
+
+// unverifiableGrant turns fosite's refusal of a code or refresh token whose
+// MAC does not verify, under any listed secret, from invalid_request into
+// invalid_grant (RFC 6749 section 5.2). The MCP TypeScript SDK starts a new
+// sign-in on invalid_grant but throws invalid_request to the app, which
+// would leave the user stuck until they reconnect by hand. fosite reports
+// such a token as ErrTokenSignatureMismatch or ErrInvalidTokenFormat wrapped
+// in invalid_request; every other error, other invalid_request causes
+// included, is returned as is.
+func unverifiableGrant(grant string, err error) error {
+	if grant != GrantAuthorizationCode && grant != GrantRefreshToken {
+		return err
+	}
+
+	if fosite.ErrorToRFC6749Error(err).ErrorField != fosite.ErrInvalidRequest.ErrorField {
+		return err
+	}
+
+	if !errors.Is(err, fosite.ErrTokenSignatureMismatch) && !errors.Is(err, fosite.ErrInvalidTokenFormat) {
+		return err
+	}
+
+	return errUnverifiableGrant.WithWrap(err)
 }
 
 // logTokenError logs a refused token request by its error class only: the
