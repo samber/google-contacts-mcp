@@ -63,19 +63,26 @@ const (
 	hintSubMismatch         = "The client_assertion sub claim does not match client_id."
 	hintClientConfig        = "The client authentication configuration is invalid."
 	hintAssertionVerify     = "The client_assertion could not be verified."
+	hintDocumentUnusable    = "The client's metadata document cannot be used right now; retry later."
 )
 
 // Results reported to Metrics.ClientAuth.
 const (
-	clientAuthOK              = "ok"
-	clientAuthDowngrade       = "downgrade"
-	clientAuthBadAlg          = "bad_alg"
-	clientAuthLifetime        = "lifetime"
-	clientAuthJTIReused       = "jti_reused"
-	clientAuthKeysUnavailable = "keys_unavailable"
-	clientAuthInvalid         = "invalid"
-	clientAuthError           = "error"
+	clientAuthOK               = "ok"
+	clientAuthDowngrade        = "downgrade"
+	clientAuthBadAlg           = "bad_alg"
+	clientAuthLifetime         = "lifetime"
+	clientAuthJTIReused        = "jti_reused"
+	clientAuthKeysUnavailable  = "keys_unavailable"
+	clientAuthInvalid          = "invalid"
+	clientAuthError            = "error"
+	clientAuthDocumentUnusable = "document_unusable"
 )
+
+// errHeldDocumentUnusable marks the server_error of a client whose document
+// cannot be used while it holds tokens. authenticateClient has logged it at
+// warn; the endpoints do not log it again as a server failure.
+var errHeldDocumentUnusable = errors.New("mcpauth: client document unusable while the client holds tokens")
 
 // assertionInfo is what precheckAssertion read from an unverified assertion.
 type assertionInfo struct {
@@ -346,6 +353,12 @@ func (s *Server) authClient(ctx context.Context, id string, hasAssertion bool) (
 		return nil, s.lookupFailed(ctx, id, lookupClassStore, err)
 	}
 
+	if isDocumentFailure(err) {
+		if ferr := s.heldDocumentFailure(ctx, id, err); ferr != nil {
+			return nil, ferr
+		}
+	}
+
 	if err != nil {
 		// The resolver's error can quote a refused client document: debug only,
 		// and never in the answer (fosite sends no debug field to clients).
@@ -379,6 +392,41 @@ func (s *Server) authClient(ctx context.Context, id string, hasAssertion bool) (
 	}
 
 	return checked, nil
+}
+
+// isDocumentFailure reports whether err, from ClientResolver.GetClient, says a
+// client document cannot be used now: refused by its host (a final status, a
+// refused 200, a redirect, a forbidden address) or unreachable without a
+// usable cached copy. An unknown id, an id that breaks the client_id rules and
+// a failing store are not.
+func isDocumentFailure(err error) bool {
+	return err != nil && !isClientStoreFailure(err) &&
+		!errors.Is(err, fosite.ErrNotFound) && !errors.Is(err, errInvalidClientID)
+}
+
+// heldDocumentFailure answers a client whose document cannot be used now
+// while it still holds tokens: server_error, so it retries, never
+// invalid_client, which would make it drop tokens that work again once the
+// document is valid. A client without tokens is unknown: nil lets the caller
+// answer invalid_client. The warning carries the class only; the cause can
+// quote the document and goes to debug.
+func (s *Server) heldDocumentFailure(ctx context.Context, id string, err error) error {
+	held, herr := s.st.clientHoldsTokens(ctx, id)
+	if herr != nil {
+		return s.lookupFailed(ctx, id, lookupClassStore, &clientStoreError{op: storeOpReadClientTokens, err: herr})
+	}
+
+	if !held {
+		return nil
+	}
+
+	s.cfg.Metrics.ClientAuth(clientAuthDocumentUnusable)
+	s.log.WarnContext(ctx, "mcpauth: client document unusable, its tokens are kept",
+		slog.String("client_id", id), slog.String("reason", lookupClass(err)))
+	s.log.DebugContext(ctx, "mcpauth: client document unusable detail",
+		slog.String("client_id", id), slog.Any("error", err))
+
+	return fosite.ErrServerError.WithWrap(fmt.Errorf("%w: %w", errHeldDocumentUnusable, err)).WithHint(hintDocumentUnusable)
 }
 
 // Classes of a client lookup that failed on the server's side, safe to log.

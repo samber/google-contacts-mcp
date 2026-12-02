@@ -77,8 +77,13 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 // token sent again gets its own warning: fosite has just revoked the whole
 // grant, so the user must sign in again, and a reuse can be a stolen token.
 // A refresh that lost a race with another use of the same token is noted as
-// such: nothing was revoked, and the winner holds the new pair.
+// such: nothing was revoked, and the winner holds the new pair. A client
+// whose document is unusable was logged by authenticateClient already.
 func (s *Server) logTokenError(ctx context.Context, r *http.Request, ar fosite.AccessRequester, err error) {
+	if errors.Is(err, errHeldDocumentUnusable) {
+		return
+	}
+
 	grant := grantLabel(r.PostForm.Get(paramGrantType))
 
 	if grant == grantRefreshToken {
@@ -186,8 +191,13 @@ func isRevocationFailure(err error) bool {
 }
 
 // logRevocationError logs a refused revocation by its error class; the hint
-// goes to debug, as for a token request.
+// goes to debug, as for a token request. A client whose document is unusable
+// was logged by authenticateClient already.
 func (s *Server) logRevocationError(ctx context.Context, err error) {
+	if errors.Is(err, errHeldDocumentUnusable) {
+		return
+	}
+
 	rfc := fosite.ErrorToRFC6749Error(err)
 
 	level := slog.LevelInfo

@@ -36,7 +36,7 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](../../docs
 - A refresh token sent again after its rotation answers `invalid_grant` and revokes the pair the first use returned: an agent that retries a refresh after a timeout signs the user out.
 - `POST /oauth/revoke` (RFC 7009) authenticates the client as the token endpoint does; either token revokes the whole grant; a failing store answers 503, never a false 200.
 - `Server.Verifier()` goes into go-sdk's `auth.RequireBearerToken` on `/mcp`; `UserID(ctx)` reads the user in the handler.
-- Every token use resolves the token's client again. While a CIMD client's document is refused, its tokens answer 500, not 401, so the client keeps them; they work again once the document is valid.
+- Every token use resolves the token's client again. While the document of a CIMD client that holds tokens is refused or unreachable, `/mcp`, refresh and revoke answer 500 (`server_error`), never 401, so the client keeps its tokens; they work again once the document is valid. A client that holds no token is unknown: 401 `invalid_client`.
 
 ## Conformance
 

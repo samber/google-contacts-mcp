@@ -468,3 +468,38 @@ func TestStore_PurgeUnusedClientsKeepsLiveTokens(t *testing.T) {
 		t.Fatalf("unused client kept: %v", err)
 	}
 }
+
+// TestStore_ClientHoldsTokens checks the lookup that tells a client whose
+// document is refused while it holds tokens from an unknown one: an active
+// token counts, a revoked one or another client's does not, and the lookup
+// runs on an index, since unauthenticated requests reach it.
+func TestStore_ClientHoldsTokens(t *testing.T) {
+	t.Parallel()
+
+	s, db, _ := openTestStore(t)
+	ctx := context.Background()
+
+	saveClient(t, s, testClientA)
+
+	if err := s.CreateRefreshTokenSession(ctx, "sig-a", "", newRequest("req-a", testClientA, "user-1")); err != nil {
+		t.Fatalf("CreateRefreshTokenSession: %v", err)
+	}
+
+	for client, want := range map[string]bool{testClientA: true, testClientB: false} {
+		if held, err := s.clientHoldsTokens(ctx, client); err != nil || held != want {
+			t.Fatalf("clientHoldsTokens(%s) = %v, %v, want %v", client, held, err, want)
+		}
+	}
+
+	if err := s.RevokeRefreshToken(ctx, "req-a"); err != nil {
+		t.Fatalf("RevokeRefreshToken: %v", err)
+	}
+
+	if held, err := s.clientHoldsTokens(ctx, testClientA); err != nil || held {
+		t.Fatalf("clientHoldsTokens after revocation = %v, %v, want false", held, err)
+	}
+
+	if n := count(t, db, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'auth_tokens_client_id'`); n != 1 {
+		t.Fatalf("auth_tokens has %d client_id index, want 1", n)
+	}
+}

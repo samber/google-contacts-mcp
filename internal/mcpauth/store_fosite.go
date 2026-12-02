@@ -416,6 +416,25 @@ func (s *Store) PurgeUnusedClients(ctx context.Context, usedBefore, neverUsedBef
 	return rowsAffected(res, "purge clients")
 }
 
+// clientHoldsTokens reports whether clientID holds an active token. Expiry is
+// not checked: an expired row stays until DeleteExpired, and a client that
+// held it is known all the same.
+func (s *Store) clientHoldsTokens(ctx context.Context, clientID string) (bool, error) {
+	var one int
+
+	err := s.db.QueryRowContext(ctx,
+		`SELECT 1 FROM auth_tokens WHERE client_id = ? AND active = 1 LIMIT 1`, clientID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("mcpauth: client tokens: %w", err)
+	}
+
+	return true, nil
+}
+
 // storedRequest is the JSON form of a fosite.Requester in auth_tokens.data.
 // The client is stored as auth_tokens.client_id and resolved on read.
 type storedRequest struct {

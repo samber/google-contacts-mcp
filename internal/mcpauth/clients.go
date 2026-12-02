@@ -19,8 +19,9 @@ const maxDocumentStaleness = 7 * 24 * time.Hour
 
 // Operations a clientStoreError names; fixed texts, safe to log.
 const (
-	storeOpReadClient = "read client"
-	storeOpSaveClient = "save client"
+	storeOpReadClient       = "read client"
+	storeOpSaveClient       = "save client"
+	storeOpReadClientTokens = "read client tokens"
 )
 
 // clientStoreError marks a failure of the client store itself, as opposed to

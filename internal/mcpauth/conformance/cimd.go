@@ -322,11 +322,8 @@ func caseLoggingRefusedDocumentNotLogged(t *testing.T, f Factory) {
 		t.Fatalf("/mcp answered %d while the client's document is refused, want a server error", status)
 	}
 
-	if r := c.refresh(t, pair.refresh); r.status == http.StatusOK {
-		t.Fatalf("refresh succeeded while the client's document is refused: %s", r.raw)
-	}
-
-	env.wantRefusedDocument(t, id, reasonInvalidMetadata)
+	wantServerError(t, c.refresh(t, pair.refresh))
+	wantServerError(t, c.revoke(t, pair.access, hintAccessToken))
 	wantPage(t, NewBrowser(t, env.srv.URL).Get(env.srv.URL+authorizePath+"?"+authorizeParams(env.srv, id, dcrRedirect).Encode()),
 		http.StatusBadRequest)
 

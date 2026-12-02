@@ -3,6 +3,7 @@ package conformance
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -46,6 +47,8 @@ const (
 	documentPath = "/client.json"
 	// unknownToken is a value no server issued.
 	unknownToken = "not-an-issued-token"
+	// errServerError is the RFC 6749 code of a failure on the server's side.
+	errServerError = "server_error"
 )
 
 // tokenPair is the access and refresh token of one token answer.
@@ -414,17 +417,24 @@ func caseRevokeAssertionChecked(t *testing.T, f Factory) {
 }
 
 // caseCIMDRefusedDocumentFailsClosedThenRecovers withdraws the document of a
-// signed-in client. Once the cached copy expires, its tokens stop working,
-// without being revoked or reported invalid (a 401 would make the client
-// drop them); once the document is valid again, the same tokens work.
+// signed-in client. Once the cached copy expires, its tokens stop working
+// without being revoked or reported invalid: /mcp, refresh and revoke answer
+// a server error, never a 401 that would make the client drop them. Once the
+// document is valid again, the same tokens work. A refused document of a
+// client that holds no token is an unknown client: 401 invalid_client.
 func caseCIMDRefusedDocumentFailsClosedThenRecovers(t *testing.T, f Factory) {
 	t.Helper()
 
+	// refusedMarker sits only in the refused document.
+	const refusedMarker = "refused-document-marker-51c9"
+
 	host := NewFakeClientHost(t)
 	clock := &offsetClock{}
+	logs := NewLogRecorder()
 	cfg := baseConfig()
 	host.Trust(&cfg)
 	cfg.Now = clock.now
+	cfg.Logger = logs.Logger()
 	srv := f(t, NewFakeUpstream("user-1"), cfg)
 
 	id := host.URL(documentPath)
@@ -438,18 +448,66 @@ func caseCIMDRefusedDocumentFailsClosedThenRecovers(t *testing.T, f Factory) {
 	wantMCPAccepted(t, srv, pair.access)
 
 	// The document turns into an invalid 200, and the cached copy expires.
-	host.Set(documentPath, documentJSON(t, map[string]any{fieldClientID: id, fieldRedirectURIs: []string{}}))
+	refused := documentJSON(t, map[string]any{
+		fieldClientID: id, fieldClientName: refusedMarker, fieldRedirectURIs: []string{},
+	})
+	host.Set(documentPath, refused)
 	clock.advance(pastDocumentCache)
 
 	if status, _ := callMCP(t, srv, pair.access); status < http.StatusInternalServerError {
 		t.Fatalf("/mcp answered %d while the client's document is refused, want a server error", status)
 	}
 
-	if r := c.refresh(t, pair.refresh); r.status == http.StatusOK {
-		t.Fatalf("refresh succeeded while the client's document is refused: %s", r.raw)
-	}
+	// The token and revocation endpoints log the refusal themselves.
+	since := len(logs.Records())
+
+	wantServerError(t, c.refresh(t, pair.refresh))
+	wantServerError(t, c.revoke(t, pair.access, hintAccessToken))
+	wantRefusalLogged(t, logs, since, id, refusedMarker)
+
+	// The same refused document under a client id that never held a token.
+	stranger := host.URL("/stranger.json")
+	host.Set("/stranger.json", refused)
+	wantInvalidClient(t, postToken(t, srv, codeForm(stranger), nil), "")
 
 	host.Set(documentPath, valid)
 	wantMCPAccepted(t, srv, pair.access)
 	wantMCPAccepted(t, srv, wantTokenPair(t, c.refresh(t, pair.refresh)).access)
+}
+
+// wantServerError asserts a 500 server_error: the server cannot serve the
+// request now, and the client keeps what it holds.
+func wantServerError(t *testing.T, r tokenReply) {
+	t.Helper()
+
+	if r.status != http.StatusInternalServerError || r.doc["error"] != errServerError {
+		t.Fatalf("answer = %d %s, want 500 %s", r.status, r.raw, errServerError)
+	}
+}
+
+// wantRefusalLogged asserts, among the records from since on, a warning that
+// names the client and the class of its refused document; and, among all
+// records, none at error (the refusal is the document's, not the server's)
+// and none above debug that quotes the document.
+func wantRefusalLogged(t *testing.T, logs *LogRecorder, since int, id, marker string) {
+	t.Helper()
+
+	warned := false
+
+	for i, r := range logs.Records() {
+		if r.Level > slog.LevelDebug && r.Contains(marker) {
+			t.Errorf("record %q at %v quotes the refused document: %v", r.Message, r.Level, r.Attrs)
+		}
+
+		if r.Level >= slog.LevelError {
+			t.Errorf("record %q at %v: a refused document is not a server failure", r.Message, r.Level)
+		}
+
+		warned = warned || (i >= since && r.Level == slog.LevelWarn &&
+			r.Attrs[fieldClientID] == id && r.Attrs["reason"] == reasonInvalidMetadata)
+	}
+
+	if !warned {
+		t.Errorf("no warning from the token or revocation endpoint names the client and the class of its refused document")
+	}
 }
