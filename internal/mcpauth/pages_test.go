@@ -29,6 +29,8 @@ const (
 	appPage = "email.html"
 	// flowRedirectHost is the host of flowRedirect, as the consent page shows it.
 	flowRedirectHost = "client.example.com"
+	// clientName is a plain client name the sanitiser leaves alone.
+	clientName = "Claude"
 	// pagesIssuer is the issuer of servers built only to check New.
 	pagesIssuer = "https://mcp.example.com"
 )
@@ -298,12 +300,18 @@ func hostileNameRules(t *testing.T) {
 	t.Parallel()
 
 	for in, want := range map[string]string{
-		"Claude":                                    "Claude",
+		clientName:                                  clientName,
 		"  Claude\tDesktop\n":                       "Claude Desktop",
 		"\u202eedualC":                              "edualC",
 		"Cl\u200bau\u200dde\u2060":                  "Claude",
 		"\u2066\u2067\u2068x\u2069\u202c":           "x",
 		"\u202e\u200b":                              "",
+		"\u3164\u115f\u1160\uffa0":                  "",
+		"Cl\u3164a\u034fude\ue000":                  "Claude",
+		"\u0301\u0301":                              "",
+		"\u2800\u2800":                              "",
+		" \u2800 \u0301":                            "",
+		"\u2800Claude":                              "\u2800Claude",
 		"Zalgo\u0301\u0302\u0303\u0304\u0305\u0306": "Zalgo\u0301\u0302\u0303\u0304",
 		"bad\xffutf8":                               "badutf8",
 		strings.Repeat("\u00e9", 100):               strings.Repeat("\u00e9", maxShownName-1) + "\u2026",
@@ -352,7 +360,7 @@ func wantOwnRefs(t *testing.T, what, issuer, body string) {
 
 	for _, ref := range refs {
 		own := (strings.HasPrefix(ref, "/") && !strings.HasPrefix(ref, "//")) ||
-			strings.HasPrefix(ref, issuer+"/") || strings.HasPrefix(ref, pagesSiteURL)
+			strings.HasPrefix(ref, issuer+"/") || ref == pagesSiteURL || strings.HasPrefix(ref, pagesSiteURL+"/")
 		if !own {
 			t.Errorf("%s references %q, outside the issuer and the product's website", what, ref)
 		}
@@ -431,6 +439,7 @@ func TestPages_Assets(t *testing.T) {
 		"/oauth/assets/tokens.css": {pagesDesign, "text/css"},
 		"/oauth/assets/font.woff2": {pagesFont, "font/woff2"},
 		"/oauth/assets/logo.svg":   {pagesLogo, "image/svg+xml"},
+		"/oauth/assets/pages.css":  {"", "text/css"},
 	} {
 		i := slices.IndexFunc(pageRefs(consent.Body), func(r string) bool { return strings.HasPrefix(r, path+"?v=") })
 		if i < 0 {
@@ -441,7 +450,7 @@ func TestPages_Assets(t *testing.T) {
 		ref := pageRefs(consent.Body)[i]
 
 		status, h, body := fetch(t, env.srv.URL, ref)
-		if status != http.StatusOK || string(body) != want.body {
+		if status != http.StatusOK || (want.body != "" && string(body) != want.body) || len(body) == 0 {
 			t.Errorf("GET %s = %d %q, want the branding's bytes", ref, status, body)
 		}
 
@@ -514,6 +523,19 @@ func TestPages_AppPageUsesLayout(t *testing.T) {
 
 	wantPageHeaders(t, "app page", rec.Header())
 
+	// An app page without "title" or "main" cannot be laid out.
+	for name, page := range map[string]string{
+		"no main":  `{{define "title"}}x{{end}}`,
+		"no title": `{{define "main"}}x{{end}}`,
+	} {
+		cfg := pagesConfig()
+		cfg.PageTemplates = fstest.MapFS{appPage: {Data: []byte(page)}}
+
+		if _, err := mcpauth.New(cfg, mcpauth.OpenStore(env.db, nil), conformance.NewFakeUpstream("u")); err == nil {
+			t.Errorf("New accepted an app page with %s", name)
+		}
+	}
+
 	// An app page cannot replace one of the package's own.
 	cfg := pagesConfig()
 	cfg.PageTemplates = fstest.MapFS{"consent.html": {Data: []byte(`{{define "title"}}x{{end}}{{define "main"}}x{{end}}`)}}
@@ -537,5 +559,100 @@ func TestPages_BrandingURLsChecked(t *testing.T) {
 		if _, err := mcpauth.New(cfg, mcpauth.OpenStore(nil, nil), conformance.NewFakeUpstream("u")); err == nil {
 			t.Errorf("%s: New accepted branding %+v", name, b)
 		}
+	}
+}
+
+// TestPages_BrandingErrorNamesFirstBadURL pins which URL the error names
+// when several are bad: the site's, then the privacy policy's, then the terms'.
+func TestPages_BrandingErrorNamesFirstBadURL(t *testing.T) {
+	t.Parallel()
+
+	for range 20 {
+		cfg := pagesConfig()
+		cfg.Branding = mcpauth.Branding{SiteURL: "/site", PrivacyURL: "/privacy", TermsURL: "/terms"}
+
+		_, err := mcpauth.New(cfg, mcpauth.OpenStore(nil, nil), conformance.NewFakeUpstream("u"))
+		if err == nil || !strings.Contains(err.Error(), "branding site URL") {
+			t.Fatalf("New error = %v, want it to name the site URL", err)
+		}
+
+		cfg.Branding.SiteURL = ""
+
+		_, err = mcpauth.New(cfg, mcpauth.OpenStore(nil, nil), conformance.NewFakeUpstream("u"))
+		if err == nil || !strings.Contains(err.Error(), "branding privacy URL") {
+			t.Fatalf("New error = %v, want it to name the privacy URL", err)
+		}
+	}
+}
+
+// TestPages_NextStep shows the app's line under the buttons, escaped, and
+// omits the element without one.
+func TestPages_NextStep(t *testing.T) {
+	t.Parallel()
+
+	const nextClass = `class="next"`
+
+	env := newFlowEnv(t, finishAs("user-1"), withBranding, func(c *mcpauth.Config) {
+		c.NextStep = "Next, <b>Google</b> asks you to sign in."
+	})
+	page := conformance.NewBrowser(t, env.srv.URL).Get(env.authorizeURL(flowClientID, flowRedirect))
+
+	if !strings.Contains(page.Body, "Next, &lt;b&gt;Google&lt;/b&gt; asks you to sign in.") || strings.Contains(page.Body, "<b>Google") {
+		t.Errorf("consent page does not show the next-step line escaped: %s", page.Body)
+	}
+
+	form, next, note := strings.Index(page.Body, "</form>"), strings.Index(page.Body, nextClass), strings.Index(page.Body, `class="note"`)
+	if form < 0 || next < form || note < next {
+		t.Errorf("next-step line at %d, want it after the form (%d) and before the note (%d)", next, form, note)
+	}
+
+	bare := newFlowEnv(t, finishAs("user-1"), withBranding)
+	if body := conformance.NewBrowser(t, bare.srv.URL).Get(bare.authorizeURL(flowClientID, flowRedirect)).Body; strings.Contains(body, nextClass) {
+		t.Errorf("consent page without a next step renders the element: %s", body)
+	}
+}
+
+func TestPages_NextStepChecked(t *testing.T) {
+	t.Parallel()
+
+	for name, line := range map[string]string{
+		"too long":        strings.Repeat("a", 300),
+		"control":         "Next,\x00 sign in.",
+		"line break":      "Next,\nsign in.",
+		"invalid utf-8":   "Next,\xff sign in.",
+		"bidi override":   "Next, \u202esign in.",
+		"zero-width char": "Next,\u200b sign in.",
+	} {
+		cfg := pagesConfig()
+		cfg.NextStep = line
+
+		if _, err := mcpauth.New(cfg, mcpauth.OpenStore(nil, nil), conformance.NewFakeUpstream("u")); err == nil {
+			t.Errorf("%s: New accepted next step %q", name, line)
+		}
+	}
+}
+
+// TestPages_HeaderLinkOpensNewTab keeps the sign-in tab open when the logo is clicked.
+func TestPages_HeaderLinkOpensNewTab(t *testing.T) {
+	t.Parallel()
+
+	env := newFlowEnv(t, finishAs("user-1"), withBranding)
+	body := conformance.NewBrowser(t, env.srv.URL).Get(env.authorizeURL(flowClientID, flowRedirect)).Body
+
+	if !regexp.MustCompile(`<a class="brand" href="` + regexp.QuoteMeta(pagesSiteURL) + `" target="_blank" rel="noopener noreferrer">`).MatchString(body) {
+		t.Errorf("header link does not open in a new tab with rel=noopener noreferrer: %s", body)
+	}
+}
+
+// TestPages_NameIsBidiIsolated keeps a client name's right-to-left letters
+// from reordering the text around it.
+func TestPages_NameIsBidiIsolated(t *testing.T) {
+	t.Parallel()
+
+	env := newFlowEnv(t, finishAs("user-1"), withBranding)
+	_, _, css := fetch(t, env.srv.URL, "/oauth/assets/pages.css")
+
+	if !regexp.MustCompile(`\.name\s*\{[^}]*unicode-bidi:\s*isolate`).Match(css) {
+		t.Errorf("pages.css .name rule lacks unicode-bidi: isolate")
 	}
 }

@@ -42,7 +42,7 @@ const (
 	// list it before the product's own --font-text stack.
 	fontFamily = "mcpauth text"
 	// fontWeights is the weight axis of the variable fonts the products'
-	// sites ship (400 to 900); the pages use 500 to 700.
+	// sites ship (400 to 900); the pages use 400 to 700.
 	fontWeights = "400 900"
 )
 

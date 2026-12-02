@@ -153,8 +153,12 @@ func newBrandView(issuer string, b Branding, a pageAssets) brandView {
 
 // validateBranding accepts empty links or absolute http(s) URLs without
 // userinfo: the footer links to them.
-func validateBranding(b *Branding) error {
-	for name, raw := range map[string]string{"site": b.SiteURL, "privacy": b.PrivacyURL, "terms": b.TermsURL} {
+func validateBranding(b Branding) error {
+	// A slice, not a map: the error names the first bad URL in a fixed order.
+	for _, link := range []struct{ name, raw string }{
+		{"site", b.SiteURL}, {"privacy", b.PrivacyURL}, {"terms", b.TermsURL},
+	} {
+		name, raw := link.name, link.raw
 		if raw == "" {
 			continue
 		}
@@ -176,6 +180,8 @@ type consentView struct {
 	// without a letter or digit.
 	ClientInitial string
 	ScopeSentence string
+	// NextStep is the line under the buttons; empty omits it.
+	NextStep string
 	// RedirectTo names where the browser goes back to, in ASCII: the host of
 	// an http(s) redirect, scheme://host for a private-use one.
 	RedirectTo string

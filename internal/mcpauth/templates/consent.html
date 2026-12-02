@@ -27,6 +27,9 @@ to is what lets the user spot an impostor, so the host gets its own box.
 <button class="button" type="submit" name="action" value="approve">Allow</button>
 <button class="button ghost" type="submit" name="action" value="deny">Deny</button>
 </form>
+{{- with .Data.NextStep}}
+<p class="next">{{.}}</p>
+{{- end}}
 <p class="note">Only continue if you started this from <span class="name">{{.Data.ClientName}}</span> and expect to return to <strong>{{.Data.RedirectTo}}</strong>.</p>
 </section>
 {{- end}}

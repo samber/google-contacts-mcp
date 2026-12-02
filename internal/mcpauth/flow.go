@@ -153,7 +153,7 @@ func (s *Server) consentView(ar fosite.AuthorizeRequester, p *Pending) consentVi
 	}
 
 	return consentView{
-		ClientName: name, ClientInitial: displayInitial(name), ScopeSentence: s.cfg.ScopeSentence, RedirectTo: to,
+		ClientName: name, ClientInitial: displayInitial(name), ScopeSentence: s.cfg.ScopeSentence, NextStep: s.cfg.NextStep, RedirectTo: to,
 		Action: pathConsent, Pending: p.ID, CSRF: p.csrf,
 	}
 }

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
@@ -211,7 +213,7 @@ func validateConfig(cfg *Config) error {
 		return err
 	}
 
-	if err := validateBranding(&cfg.Branding); err != nil {
+	if err := validatePageContent(cfg); err != nil {
 		return err
 	}
 
@@ -225,6 +227,40 @@ func validateConfig(cfg *Config) error {
 
 	if cfg.InsecureFetchRootCAs != nil && !testing.Testing() {
 		return errors.New("mcpauth: InsecureFetchRootCAs is for tests only")
+	}
+
+	return nil
+}
+
+// maxPageSentenceRunes bounds the app's sentences on the consent page: long
+// enough for one plain sentence, short enough not to push the buttons off a phone.
+const maxPageSentenceRunes = 200
+
+// validatePageContent checks what the pages show: the branding links and the
+// two lines the app writes on the consent page.
+func validatePageContent(cfg *Config) error {
+	if err := validateBranding(cfg.Branding); err != nil {
+		return err
+	}
+
+	if err := validatePlainText("scope sentence", cfg.ScopeSentence, maxPageSentenceRunes); err != nil {
+		return err
+	}
+
+	return validatePlainText("next step", cfg.NextStep, maxPageSentenceRunes)
+}
+
+// validatePlainText accepts empty text or one bounded line of visible text:
+// valid UTF-8, no control, format or private-use character, which could
+// disguise what the consent page says. html/template escapes the rest.
+func validatePlainText(what, text string, maxRunes int) error {
+	switch {
+	case !utf8.ValidString(text):
+		return fmt.Errorf("mcpauth: %s is not valid UTF-8", what)
+	case utf8.RuneCountInString(text) > maxRunes:
+		return fmt.Errorf("mcpauth: %s is longer than %d characters", what, maxRunes)
+	case strings.ContainsFunc(text, func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Co) }):
+		return fmt.Errorf("mcpauth: %s holds a control, format or private-use character", what)
 	}
 
 	return nil

@@ -421,6 +421,8 @@ a.brand:hover {
 
 .name {
   overflow-wrap: anywhere;
+  /* Keeps a right-to-left name from reordering the text around it. */
+  unicode-bidi: isolate;
 }
 
 .grants {
@@ -502,7 +504,8 @@ a.brand:hover {
   }
 }
 
-.note {
+.note,
+.next {
   color: var(--muted);
   font-size: var(--step--1);
 }

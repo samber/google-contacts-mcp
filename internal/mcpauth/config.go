@@ -17,8 +17,13 @@ type Config struct {
 	Resource string
 	// Scope is the single scope the product grants.
 	Scope string
-	// ScopeSentence is the plain sentence the consent page shows for Scope.
+	// ScopeSentence is the plain sentence the consent page shows for Scope:
+	// one bounded line of plain text, rendered escaped.
 	ScopeSentence string
+	// NextStep is the muted line under the consent buttons that says what
+	// follows Allow, such as "Next, Google asks you to sign in." Bounded plain
+	// text, rendered escaped; empty omits the line.
+	NextStep string
 	// RefreshTTL is how long a refresh token stays valid. Each refresh
 	// issues a new one valid as long again, so a user who connects at least
 	// once per RefreshTTL stays signed in. Required: New refuses zero or less.
@@ -68,7 +73,7 @@ type Branding struct {
 	// pages read the custom properties the README lists.
 	TokensCSS []byte
 	// FontWOFF2 is the site's text font, a variable WOFF2 font with a weight
-	// axis covering 500 to 700, served by the authorization server itself.
+	// axis covering 400 to 700, served by the authorization server itself.
 	FontWOFF2 []byte
 	// LogoSVG is the site's logo, shown in the header and as the favicon.
 	LogoSVG []byte

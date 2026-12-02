@@ -28,7 +28,7 @@ inline style and no third-party URL: the page CSP allows none.
 <header class="site-header">
 <div class="wrap bar">
 {{- if .Brand.SiteURL}}
-<a class="brand" href="{{.Brand.SiteURL}}">{{template "brand-mark" .Brand}}</a>
+<a class="brand" href="{{.Brand.SiteURL}}" target="_blank" rel="noopener noreferrer">{{template "brand-mark" .Brand}}</a>
 {{- else}}
 <span class="brand">{{template "brand-mark" .Brand}}</span>
 {{- end}}

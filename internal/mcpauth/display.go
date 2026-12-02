@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	// maxDisplayNameRunes keeps a client name to two lines of the consent
-	// card, so a long name cannot push the redirect host out of view.
+	// maxDisplayNameRunes keeps the redirect host and the buttons above the
+	// fold on a phone, however long the client's name is.
 	maxDisplayNameRunes = 80
 	// maxCombiningMarks caps the marks stacked on one character: real scripts
 	// stack a few, "Zalgo" text stacks enough to paint over the lines around it.
@@ -26,7 +26,8 @@ const (
 // isolates, zero-width and other format characters, invisible fillers,
 // private-use characters and invalid UTF-8. It turns controls and runs of
 // spaces into one space, caps stacked marks, and cuts the name to
-// maxDisplayNameRunes. The result is empty when nothing visible is left.
+// maxDisplayNameRunes. The result is empty when nothing visible is left: no
+// letter, digit, punctuation or symbol besides blanks and combining marks.
 func displayClientName(s string) string {
 	var b strings.Builder
 
@@ -58,7 +59,21 @@ func displayClientName(s string) string {
 		b.WriteRune(r)
 	}
 
-	return truncateRunes(b.String(), maxDisplayNameRunes)
+	name := b.String()
+	if !strings.ContainsFunc(name, isVisibleRune) {
+		return ""
+	}
+
+	return truncateRunes(name, maxDisplayNameRunes)
+}
+
+// brailleBlank is the one symbol that draws nothing: the braille pattern with no dots.
+const brailleBlank = '\u2800'
+
+// isVisibleRune reports whether r draws something of its own: a letter,
+// digit, punctuation or symbol. Marks only decorate another character.
+func isVisibleRune(r rune) bool {
+	return r != brailleBlank && unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S)
 }
 
 // truncateRunes cuts s to at most n runes, the last being an ellipsis when
