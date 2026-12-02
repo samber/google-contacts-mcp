@@ -342,6 +342,10 @@ func (s *Server) screenRequest(form url.Values, r *http.Request, hasAssertion bo
 // refuses a request whose shape does not match the client's method.
 func (s *Server) authClient(ctx context.Context, id string, hasAssertion bool) (*Client, error) {
 	resolved, err := s.clients.GetClient(ctx, id)
+	if isClientStoreFailure(err) {
+		return nil, s.lookupFailed(ctx, id, lookupClassStore, err)
+	}
+
 	if err != nil {
 		// The resolver's error can quote a refused client document: debug only,
 		// and never in the answer (fosite sends no debug field to clients).
@@ -354,10 +358,8 @@ func (s *Server) authClient(ctx context.Context, id string, hasAssertion bool) (
 
 	c, ok := resolved.(*Client)
 	if !ok {
-		s.log.ErrorContext(ctx, "mcpauth: resolved client has an unexpected type",
-			slog.String("client_id", id), slog.String("type", fmt.Sprintf("%T", resolved)))
-
-		return nil, s.refuseAuth(clientAuthInvalid, hintClientConfig)
+		return nil, s.lookupFailed(ctx, id, lookupClassClientType,
+			fmt.Errorf("mcpauth: resolved client has type %T", resolved))
 	}
 
 	checked, err := checkStoredAuth(c)
@@ -377,6 +379,31 @@ func (s *Server) authClient(ctx context.Context, id string, hasAssertion bool) (
 	}
 
 	return checked, nil
+}
+
+// Classes of a client lookup that failed on the server's side, safe to log.
+const (
+	lookupClassStore      = "client_store"
+	lookupClassClientType = "client_type"
+)
+
+// lookupFailed counts, logs and answers a client lookup that failed on the
+// server's side: server_error, never invalid_client, which would make an MCP
+// client drop a registration that is fine. The error record carries the
+// class and, for a store failure, its fixed operation; the cause, and the
+// request's client id, go to debug.
+func (s *Server) lookupFailed(ctx context.Context, id, class string, err error) error {
+	attrs := []any{slog.String("reason", class)}
+	if se, ok := errors.AsType[*clientStoreError](err); ok {
+		attrs = append(attrs, slog.String("op", se.op))
+	}
+
+	s.cfg.Metrics.ClientAuth(clientAuthError)
+	s.log.ErrorContext(ctx, "mcpauth: client lookup failed", attrs...)
+	s.log.DebugContext(ctx, "mcpauth: client lookup failed detail",
+		slog.String("client_id", id), slog.Any("error", err))
+
+	return fosite.ErrServerError.WithWrap(err)
 }
 
 // checkStoredAuth re-applies the registration rules to the authentication of

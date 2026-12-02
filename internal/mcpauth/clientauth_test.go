@@ -42,6 +42,8 @@ const (
 	authScope = "contacts"
 	// keyUseSig is the JWK use of a signature key.
 	keyUseSig = "sig"
+	// authRedirect is the redirect URI of authEnv's clients.
+	authRedirect = "https://client.example.com/cb"
 	// metric results the client authentication reports.
 	resultOK        = "ok"
 	resultLifetime  = "lifetime"
@@ -111,7 +113,7 @@ func (env *authEnv) saveKeyClient(t *testing.T, id string, keys *jose.JSONWebKey
 
 	if err := env.store.SaveClient(t.Context(), &mcpauth.Client{
 		ID: id, Source: mcpauth.ClientSourceDCR, Name: "Key App",
-		RedirectURIs: []string{"https://client.example.com/cb"},
+		RedirectURIs: []string{authRedirect},
 		AuthMethod:   mcpauth.AuthMethodPrivateKeyJWT, JWKS: keys,
 	}); err != nil {
 		t.Fatalf("SaveClient: %v", err)
@@ -219,7 +221,7 @@ func (env *authEnv) token(t *testing.T, clientID, assertion string) tokenAnswer 
 
 	form := url.Values{
 		"grant_type": {"authorization_code"}, "code": {"not-issued"}, "client_id": {clientID},
-		"redirect_uri": {"https://client.example.com/cb"}, "code_verifier": {strings.Repeat("v", 43)},
+		"redirect_uri": {authRedirect}, "code_verifier": {strings.Repeat("v", 43)},
 	}
 	if assertion != "" {
 		form.Set("client_assertion_type", jwtBearer)
@@ -294,7 +296,7 @@ func TestClientAuth_RefusedDocumentNeverQuoted(t *testing.T) {
 
 	doc, err := json.Marshal(map[string]any{
 		fieldClientID:     "https://" + documentMarker + ".example.com/client.json",
-		fieldRedirectURIs: []string{"https://client.example.com/cb"},
+		fieldRedirectURIs: []string{authRedirect},
 		fieldAuthMethod:   mcpauth.AuthMethodPrivateKeyJWT,
 		"jwks_uri":        env.host.URL("/jwks.json"),
 	})
@@ -357,6 +359,88 @@ func TestClientAuth_JTIStoreFailureIsServerError(t *testing.T) {
 	if !logged {
 		t.Error("jti store failure not logged at error")
 	}
+}
+
+// lookupFailedMessage and storeFailureClass are the error-level record of a
+// failed client lookup and the class it carries.
+const (
+	lookupFailedMessage = "mcpauth: client lookup failed"
+	storeFailureClass   = "client_store"
+)
+
+// wantStoreFailureLogged checks that each failed lookup left one error-level
+// record naming the store failure class, and that no record above debug
+// carries secrets.
+func (env *authEnv) wantStoreFailureLogged(t *testing.T, failures int, secrets ...string) {
+	t.Helper()
+
+	n := 0
+
+	for _, rec := range env.logs.Records() {
+		if rec.Level == slog.LevelError && rec.Message == lookupFailedMessage {
+			n++
+
+			if rec.Attrs["reason"] != storeFailureClass || rec.Attrs["op"] == "" {
+				t.Errorf("lookup failure record attrs = %v, want reason %s and an op", rec.Attrs, storeFailureClass)
+			}
+		}
+	}
+
+	if n != failures {
+		t.Errorf("error-level lookup failure records = %d, want %d", n, failures)
+	}
+
+	env.noRecordAboveDebug(t, secrets...)
+}
+
+// TestClientAuth_ClientStoreFailureIsServerError checks that a failing client
+// store answers server_error and is logged at error by class, never as a
+// refused client that would make an MCP client drop its registration, while
+// an unknown client still answers invalid_client.
+func TestClientAuth_ClientStoreFailureIsServerError(t *testing.T) {
+	t.Parallel()
+
+	t.Run("read", func(t *testing.T) {
+		t.Parallel()
+
+		env := newAuthEnv(t)
+		env.token(t, "unknown-client", "").wantError(t, http.StatusUnauthorized, "invalid_client")
+
+		if _, err := env.db.ExecContext(t.Context(), `DROP TABLE auth_clients`); err != nil {
+			t.Fatalf("drop table: %v", err)
+		}
+
+		assertion := env.sign(t, jose.ES256, env.key, env.claimsFor(t, keyClientID))
+		env.token(t, keyClientID, assertion).wantError(t, http.StatusInternalServerError, "server_error")
+		env.token(t, env.host.URL("/client.json"), "").wantError(t, http.StatusInternalServerError, "server_error")
+		env.wantStoreFailureLogged(t, 2, assertion)
+	})
+
+	t.Run("save", func(t *testing.T) {
+		t.Parallel()
+
+		env := newAuthEnv(t)
+		id := env.host.URL("/client.json")
+
+		doc, err := json.Marshal(map[string]any{
+			fieldClientID:     id,
+			"client_name":     "App " + documentMarker,
+			fieldRedirectURIs: []string{authRedirect},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		env.host.Set("/client.json", doc)
+
+		if _, err := env.db.ExecContext(t.Context(), `CREATE TRIGGER refuse_client BEFORE INSERT ON auth_clients
+			BEGIN SELECT RAISE(ABORT, 'injected store failure'); END`); err != nil {
+			t.Fatalf("create trigger: %v", err)
+		}
+
+		env.token(t, id, "").wantError(t, http.StatusInternalServerError, "server_error")
+		env.wantStoreFailureLogged(t, 1, documentMarker)
+	})
 }
 
 // TestClientAuth_StoredKeysRechecked checks that a stored client whose inline

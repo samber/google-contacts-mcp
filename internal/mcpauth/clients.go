@@ -17,6 +17,32 @@ import (
 // without trusting a dead client forever.
 const maxDocumentStaleness = 7 * 24 * time.Hour
 
+// Operations a clientStoreError names; fixed texts, safe to log.
+const (
+	storeOpReadClient = "read client"
+	storeOpSaveClient = "save client"
+)
+
+// clientStoreError marks a failure of the client store itself, as opposed to
+// an unknown client or a refused document: the server, not the client, is at
+// fault, and callers answer it as a server error.
+type clientStoreError struct {
+	op  string
+	err error
+}
+
+func (e *clientStoreError) Error() string { return e.err.Error() }
+
+func (e *clientStoreError) Unwrap() error { return e.err }
+
+// isClientStoreFailure reports whether err, from ClientResolver.GetClient, is
+// a failure of the client store.
+func isClientStoreFailure(err error) bool {
+	_, ok := errors.AsType[*clientStoreError](err)
+
+	return ok
+}
+
 // ClientResolver resolves fosite clients: https ids through the CIMD cache
 // and fetcher, every other id from the registered (DCR) clients.
 type ClientResolver struct {
@@ -33,7 +59,7 @@ func newClientResolver(st *Store, docs *cimdFetcher, log *slog.Logger, m Metrics
 }
 
 // GetClient implements fosite.ClientManager's lookup. An unknown registered
-// id returns fosite.ErrNotFound.
+// id returns fosite.ErrNotFound; a failure of the store is a clientStoreError.
 func (r *ClientResolver) GetClient(ctx context.Context, id string) (fosite.Client, error) {
 	if strings.HasPrefix(id, cimdIDPrefix) {
 		return r.cimdClient(ctx, id)
@@ -45,7 +71,7 @@ func (r *ClientResolver) GetClient(ctx context.Context, id string) (fosite.Clien
 	}
 
 	if err != nil {
-		return nil, err
+		return nil, &clientStoreError{op: storeOpReadClient, err: err}
 	}
 
 	if c.Source != ClientSourceDCR {
@@ -68,7 +94,7 @@ func (r *ClientResolver) cimdClient(ctx context.Context, id string) (fosite.Clie
 	case errors.Is(err, ErrNotFound):
 		cached = nil
 	case err != nil:
-		return nil, err
+		return nil, &clientStoreError{op: storeOpReadClient, err: err}
 	case cached.Source != ClientSourceCIMD:
 		cached = nil
 	case r.now().Before(cached.ExpiresAt):
@@ -85,7 +111,7 @@ func (r *ClientResolver) cimdClient(ctx context.Context, id string) (fosite.Clie
 		}
 
 		if serr := r.st.SaveClient(context.WithoutCancel(ctx), c); serr != nil {
-			return nil, serr
+			return nil, &clientStoreError{op: storeOpSaveClient, err: serr}
 		}
 
 		c.Scope = r.st.scope
@@ -93,6 +119,12 @@ func (r *ClientResolver) cimdClient(ctx context.Context, id string) (fosite.Clie
 
 		return c, nil
 	})
+	// A store failure is the server's, not the document host's: it neither
+	// drops nor serves the cached document.
+	if isClientStoreFailure(err) {
+		return nil, err
+	}
+
 	if err != nil {
 		return r.afterFetchFailure(ctx, id, cached, err)
 	}
