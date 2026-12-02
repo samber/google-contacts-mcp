@@ -15,14 +15,15 @@ export GOOGLE_CLIENT_SECRET="<your Google client secret>"
 
 google-contacts-mcp serve \
   --base-url http://localhost:8080 \
+  --site-url http://localhost:4321 \
   --google-client-id "<your Google client id>.apps.googleusercontent.com"
 ```
 
-The server listens on `127.0.0.1:8080`, stores its database in `./data/google-contacts-mcp.db`, and serves the MCP endpoint at `http://localhost:8080/mcp`. The server renders no web page. To check it is running, open `http://localhost:8080/.well-known/oauth-authorization-server`, which returns JSON.
+The server listens on `127.0.0.1:8080`, stores its database in `./data/google-contacts-mcp.db`, and serves the MCP endpoint at `http://localhost:8080/mcp`. The server renders no web page: `GET /` redirects to `--site-url`. To check it is running, open `http://localhost:8080/.well-known/oauth-authorization-server`, which returns JSON.
 
 Plain `http` is accepted only for `localhost` and `127.0.0.1`. Claude and ChatGPT connect from their own cloud, so they cannot reach a server on your laptop: to try them, expose the server through an HTTPS tunnel and use the tunnel URL as `--base-url`, or deploy it on a server with a public HTTPS address.
 
-Prebuilt `tar.gz` archives for linux and darwin (amd64 and arm64) are attached to each [GitHub release](https://github.com/samber/google-contacts-mcp/releases), with a `checksums.txt` file. No Docker image is published.
+No prebuilt binary or Docker image is published today: build with `go install` or `go build ./cmd/google-contacts-mcp` (`CGO_ENABLED=0` works); `make build` only checks that every package compiles.
 
 ## Commands
 
@@ -36,20 +37,24 @@ Prebuilt `tar.gz` archives for linux and darwin (amd64 and arm64) are attached t
 
 Flags come before positional arguments, for example `google-contacts-mcp disconnect --db-path /data/db.sqlite alice@example.com`.
 
-`serve`, `rekey` and `disconnect` refuse to open a database that records a migration the binary does not embed, with an error naming the file: an older binary does not run on a database a newer one migrated. Run the newer build again or restore a backup made with the older one; never delete the file.
+## Deploys and shutdown
+
+- Stop the old instance before you start the new one. Rate limits and token refreshes are coordinated inside one process only, so two processes on one database would each grant users a full budget and refresh their Google tokens on their own. Most PaaS hosts overlap old and new instances during a deploy by default; switch that off (stop-then-start, or a single-instance deploy strategy).
+- Give the process a kill grace period longer than 15 seconds after `SIGTERM`. On shutdown the server drains requests for up to 15 seconds, then writes the batched last-use dates and closes the database. A shorter grace (Fly.io defaults to 5 s, Cloud Run to 10 s) can cut a tool call short and lose those dates, which the 180-day inactivity purge reads.
+- `serve`, `rekey` and `disconnect` refuse to open a database that records a migration the binary does not embed, with an error naming the file: an older binary does not run on a database a newer one migrated. Run the newer build again or restore a backup made with the older one; never delete the file.
 
 ## Configuration
 
-Every flag can also be set with an environment variable: the flag name in upper snake case (`--db-path` becomes `DB_PATH`). When both are set, the flag wins. The two secrets can only be set in the environment, so they never appear in process listings.
+Every flag can also be set with an environment variable of the same name, uppercased, with dashes replaced by underscores (`--db-path` becomes `DB_PATH`). There is no prefix. When both are set, the flag wins. The two secrets, `GOOGLE_CLIENT_SECRET` and `ENCRYPTION_KEYS`, can only be set in the environment, so they never appear in process listings.
 
 | Flag                      | Environment variable    | Default                                                 | Purpose                                                                                                                                                                                  |
 | ------------------------- | ----------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--base-url`              | `BASE_URL`              | required                                                | Public HTTPS URL of the server. Also the OAuth issuer. `http` is accepted only for `localhost` and `127.0.0.1`.                                                                          |
+| `--base-url`              | `BASE_URL`              | required for `serve`                                    | Public HTTPS URL of the server. Also the OAuth issuer. `http` is accepted only for `localhost` and `127.0.0.1`.                                                                          |
 | `--listen`                | `LISTEN`                | `127.0.0.1:8080`, or `0.0.0.0:$PORT` when `PORT` is set | Listen address.                                                                                                                                                                          |
 | `--db-path`               | `DB_PATH`               | `./data/google-contacts-mcp.db`                         | SQLite file. One server instance only; `rekey` and `disconnect` may run beside it. Rollback journal: a network volume works.                                                             |
-| `--google-client-id`      | `GOOGLE_CLIENT_ID`      | required                                                | Google OAuth client id.                                                                                                                                                                  |
-| (environment only)        | `GOOGLE_CLIENT_SECRET`  | required                                                | Google OAuth client secret.                                                                                                                                                              |
-| (environment only)        | `ENCRYPTION_KEYS`       | required                                                | Comma-separated `keyid:base64` keys from `genkey`. The first one encrypts new data; the others still decrypt.                                                                            |
+| `--google-client-id`      | `GOOGLE_CLIENT_ID`      | required for `serve` and `disconnect`                   | Google OAuth client id.                                                                                                                                                                  |
+| (environment only)        | `GOOGLE_CLIENT_SECRET`  | required for `serve` and `disconnect`                   | Google OAuth client secret.                                                                                                                                                              |
+| (environment only)        | `ENCRYPTION_KEYS`       | required for `serve`, `rekey` and `disconnect`          | Comma-separated `keyid:base64` keys from `genkey`. The first one encrypts new data; the others still decrypt.                                                                            |
 | `--allowed-domains`       | `ALLOWED_DOMAINS`       | empty (every account)                                   | Comma-separated domains allowed to connect, e.g. `acme.com,gmail.com`. See [Restricting who can connect](#restricting-who-can-connect).                                                  |
 | `--enable-dcr`            | `ENABLE_DCR`            | `true`                                                  | Keep OAuth Dynamic Client Registration for clients that do not support Client ID Metadata Documents.                                                                                     |
 | `--log-level`             | `LOG_LEVEL`             | `info`                                                  | `debug`, `info`, `warn` or `error`. `debug` writes tool arguments and results, which contain personal data, to the logs.                                                                 |
@@ -64,7 +69,13 @@ Every flag can also be set with an environment variable: the flag name in upper 
 | `--site-url`              | `SITE_URL`              | none                                                    | Website URL. `GET /` redirects to it with a 302. Without it, `/` answers 404. Must be `https`, or `http` on `localhost`.                                                                 |
 | `--openai-apps-challenge` | `OPENAI_APPS_CHALLENGE` | none                                                    | OpenAI domain-verification token, served as plain text at `/.well-known/openai-apps-challenge`. Without it, that path answers 404. See [directory submissions](directory-submission.md). |
 
-`rekey` needs only `--db-path` and `ENCRYPTION_KEYS`. `disconnect` also needs the Google client id and secret, to revoke the grant at Google.
+Required values per command:
+
+- `serve`: `--base-url`, `--db-path`, `--google-client-id`, `GOOGLE_CLIENT_SECRET`, `ENCRYPTION_KEYS`.
+- `disconnect`: `--db-path`, `--google-client-id`, `GOOGLE_CLIENT_SECRET`, `ENCRYPTION_KEYS`. The client id and secret revoke the grant at Google.
+- `rekey`: `--db-path`, `ENCRYPTION_KEYS`.
+
+**Name collisions.** The unprefixed names can clash with variables your host or shell already sets. Check these before you deploy: `BASE_URL`, `LISTEN`, `DB_PATH`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ENCRYPTION_KEYS`, `ALLOWED_DOMAINS`, `ENABLE_DCR`, `LOG_LEVEL`, `METRICS`, `METRICS_PATH`, `METRICS_LISTEN`, `METRICS_USER`, `METRICS_PASSWORD`, `METRICS_PASSWORD_FILE`, `RATE_LIMIT_READS`, `RATE_LIMIT_WRITES`, `SITE_URL`, `OPENAI_APPS_CHALLENGE`, plus `PORT`.
 
 ### Restricting who can connect
 
@@ -87,7 +98,7 @@ You need a Google Cloud project with an OAuth client. This takes about 15 minute
    - **Data access:** add exactly three scopes: `openid`, `.../auth/userinfo.email` (shown as `email`) and `https://www.googleapis.com/auth/contacts`.
 4. Open **Clients**, create an OAuth client of type **Web application**, and add the authorized redirect URI `https://<host>/oauth/google/callback`. Copy the client id and secret into `--google-client-id` and `GOOGLE_CLIENT_SECRET`.
 
-**Testing mode versus a verified app.** A new External app starts in Testing mode. Only the test users you list under **Audience** can connect, at most 100 of them, and Google expires their grant 7 days after consent: each user must reconnect every week. To lift both limits, publish the app and submit it for verification. The contacts scope is sensitive, not restricted, so verification needs no security assessment. Google checks that your home page and privacy policy live on your verified domain; the server serves both pages for you.
+**Testing mode versus a verified app.** A new External app starts in Testing mode. Only the test users you list under **Audience** can connect, at most 100 of them, and Google expires their grant 7 days after consent: each user must reconnect every week. To lift both limits, publish the app and submit it for verification. The contacts scope is sensitive, not restricted, so verification needs no security assessment. Google checks that your home page and privacy policy live on your verified domain (see [Website](#website)).
 
 Users not on the test list see Google's own refusal, then a generic "Google sign-in failed" page from this server.
 
@@ -102,4 +113,21 @@ Users not on the test list see Google's own refusal, then a generic "Google sign
 3. Run `google-contacts-mcp rekey` against the live database. It re-encrypts every Google token with the new key.
 4. Keep the old key listed for 180 days. The tokens the server issues to assistants are signed with a secret derived from the keys, so removing the old key early forces every user to reconnect.
 
-Once the server runs, connect your assistant as described in [Connect Claude and ChatGPT](../README.md#2-connect-claude-and-chatgpt).
+## What the server stores
+
+- The Google account id and e-mail address, the date the user connected and the date of their last use.
+- The Google access and refresh tokens, encrypted with AES-256-GCM.
+- Signatures of the tokens issued to assistants, and the assistants' client registrations.
+- Sign-ins in progress. They expire after 10 minutes and are deleted within the hour.
+
+The server never stores contacts, contact groups, or the arguments and results of tool calls: every tool call reads or writes Google Contacts live.
+
+**Erasing a user.** A user disconnects the connector in their assistant and removes the application from [their Google Account's third-party connections](https://myaccount.google.com/permissions). The server deletes their rows on their next failed Google call, or after 180 days without use (daily purge). Run `google-contacts-mcp disconnect` to delete at once. Clients unused for 180 days, or never used within 24 hours of registering, are purged too.
+
+The database lives on your volume, so your backups hold this data until they expire.
+
+## Website
+
+`GET /` redirects to `--site-url`; without it, `/` answers 404. The `site/` directory holds the Astro site of the hosted instance (landing page, privacy policy, terms), which you can adapt. Publish your own privacy policy: it must match what the server stores (see [What the server stores](#what-the-server-stores)), and Google's verification looks for it and for your home page on your verified domain.
+
+Once the server runs, connect your assistant as described in [Connect Claude and ChatGPT](../README.md#1-connect-claude-and-chatgpt).
