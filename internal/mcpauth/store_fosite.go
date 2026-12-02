@@ -62,7 +62,7 @@ const (
 	fallbackCodeTTL = 10 * time.Minute
 	// fallbackAccessTTL matches the 1 h access token lifespan.
 	fallbackAccessTTL = time.Hour
-	// fallbackRefreshTTL matches the 180-day refresh token lifespan.
+	// fallbackRefreshTTL is the longest refresh token lifetime a product sets.
 	fallbackRefreshTTL = 180 * 24 * time.Hour
 )
 
@@ -288,7 +288,9 @@ func (s *Store) DeleteCachedDocument(ctx context.Context, id string) error {
 	return nil
 }
 
-// GetClient implements fosite.ClientManager.
+// GetClient implements fosite.ClientManager with the stored row alone. The
+// server's fosite storage resolves clients through the ClientResolver instead,
+// token lookups included.
 func (s *Store) GetClient(ctx context.Context, id string) (fosite.Client, error) {
 	c, err := s.ClientByID(ctx, id)
 	if errors.Is(err, ErrNotFound) {
@@ -541,10 +543,14 @@ func (s *Store) createToken(ctx context.Context, kind, signature string, req fos
 	return nil
 }
 
+// clientLookup resolves the client id stored with a token.
+type clientLookup func(ctx context.Context, id string) (fosite.Client, error)
+
 // getToken loads the request stored under (kind, signature) and reports
 // whether the row is still active. A missing row is fosite.ErrNotFound. The
-// session is decoded into session when non-nil, else into a new DefaultSession.
-func (s *Store) getToken(ctx context.Context, kind, signature string, session fosite.Session) (fosite.Requester, bool, error) {
+// session is decoded into session when non-nil, else into a new
+// DefaultSession, and the client is resolved with lookup.
+func (s *Store) getToken(ctx context.Context, kind, signature string, session fosite.Session, lookup clientLookup) (fosite.Requester, bool, error) {
 	var (
 		clientID string
 		data     []byte
@@ -575,7 +581,7 @@ func (s *Store) getToken(ctx context.Context, kind, signature string, session fo
 		return nil, false, fmt.Errorf("mcpauth: get %s token: decode session: %w", kind, err)
 	}
 
-	client, err := s.GetClient(ctx, clientID)
+	client, err := lookup(ctx, clientID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -632,7 +638,11 @@ func (s *Store) CreateAuthorizeCodeSession(ctx context.Context, signature string
 // invalidated code returns the request with fosite.ErrInvalidatedAuthorizeCode,
 // which fosite needs to revoke the tokens issued from a reused code.
 func (s *Store) GetAuthorizeCodeSession(ctx context.Context, signature string, session fosite.Session) (fosite.Requester, error) {
-	req, active, err := s.getToken(ctx, kindCode, signature, session)
+	return s.getCode(ctx, signature, session, s.GetClient)
+}
+
+func (s *Store) getCode(ctx context.Context, signature string, session fosite.Session, lookup clientLookup) (fosite.Requester, error) {
+	req, active, err := s.getToken(ctx, kindCode, signature, session, lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -685,7 +695,7 @@ func (s *Store) CreateAccessTokenSession(ctx context.Context, signature string, 
 // GetAccessTokenSession implements oauth2.AccessTokenStorage. A revoked token
 // returns the request with fosite.ErrInactiveToken.
 func (s *Store) GetAccessTokenSession(ctx context.Context, signature string, session fosite.Session) (fosite.Requester, error) {
-	return s.getActive(ctx, kindAccess, signature, session)
+	return s.getActive(ctx, kindAccess, signature, session, s.GetClient)
 }
 
 // DeleteAccessTokenSession implements oauth2.AccessTokenStorage.
@@ -703,11 +713,11 @@ func (s *Store) CreateRefreshTokenSession(ctx context.Context, signature, _ stri
 // rotated token returns the request with fosite.ErrInactiveToken, which fosite
 // treats as reuse and answers by revoking the whole family.
 func (s *Store) GetRefreshTokenSession(ctx context.Context, signature string, session fosite.Session) (fosite.Requester, error) {
-	return s.getActive(ctx, kindRefresh, signature, session)
+	return s.getActive(ctx, kindRefresh, signature, session, s.GetClient)
 }
 
-func (s *Store) getActive(ctx context.Context, kind, signature string, session fosite.Session) (fosite.Requester, error) {
-	req, active, err := s.getToken(ctx, kind, signature, session)
+func (s *Store) getActive(ctx context.Context, kind, signature string, session fosite.Session, lookup clientLookup) (fosite.Requester, error) {
+	req, active, err := s.getToken(ctx, kind, signature, session, lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -788,7 +798,11 @@ func (s *Store) CreatePKCERequestSession(ctx context.Context, signature string, 
 
 // GetPKCERequestSession implements pkce.PKCERequestStorage.
 func (s *Store) GetPKCERequestSession(ctx context.Context, signature string, session fosite.Session) (fosite.Requester, error) {
-	req, _, err := s.getToken(ctx, kindPKCE, signature, session)
+	return s.getPKCE(ctx, signature, session, s.GetClient)
+}
+
+func (s *Store) getPKCE(ctx context.Context, signature string, session fosite.Session, lookup clientLookup) (fosite.Requester, error) {
+	req, _, err := s.getToken(ctx, kindPKCE, signature, session, lookup)
 	if err != nil {
 		return nil, err
 	}

@@ -97,12 +97,20 @@ type basicAuth struct{ user, password string }
 func postToken(t *testing.T, srv *httptest.Server, form url.Values, basic *basicAuth) tokenReply {
 	t.Helper()
 
+	return postForm(t, srv, tokenPath, form, basic)
+}
+
+// postForm POSTs form to path on srv: the token or the revocation endpoint,
+// which answer alike.
+func postForm(t *testing.T, srv *httptest.Server, path string, form url.Values, basic *basicAuth) tokenReply {
+	t.Helper()
+
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+tokenPath, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+path, strings.NewReader(form.Encode()))
 	if err != nil {
-		t.Fatalf("token request: %v", err)
+		t.Fatalf("request %s: %v", path, err)
 	}
 
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -113,14 +121,14 @@ func postToken(t *testing.T, srv *httptest.Server, form url.Values, basic *basic
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("POST %s: %v", tokenPath, err)
+		t.Fatalf("POST %s: %v", path, err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
 	out, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read token answer: %v", err)
+		t.Fatalf("read %s answer: %v", path, err)
 	}
 
 	var doc map[string]any

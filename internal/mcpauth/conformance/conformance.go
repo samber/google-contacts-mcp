@@ -24,8 +24,11 @@ const (
 
 // Factory builds the app under test: an httptest server with the auth server
 // mounted and /mcp guarded by its verifier. It must set Issuer (the server URL)
-// and Resource (Issuer + "/mcp") on opts before calling mcpauth.New, and keep
-// opts.CallbackPath, where the fake upstream sends the browser back.
+// and Resource (Issuer + "/mcp") on opts and pass every other field to
+// mcpauth.New as given: cases set the clock, the logger, the metrics, the
+// refresh lifetime and the test fetch hooks, and the fake upstream sends the
+// browser back to opts.CallbackPath. /mcp may answer a GET with a valid token
+// however the app likes, short of 401, 403 or a server error.
 type Factory func(t *testing.T, up mcpauth.Upstream, opts mcpauth.Config) *httptest.Server
 
 // Run executes every case against servers built by f.
@@ -82,6 +85,17 @@ func Run(t *testing.T, f Factory) {
 	t.Run("Authorize/UnknownClientNeverRedirects", func(t *testing.T) { caseUnknownClientNeverRedirects(t, f) })
 	t.Run("Authorize/ResponseModeQueryAccepted", func(t *testing.T) { caseResponseModeQueryAccepted(t, f) })
 	t.Run("Authorize/ResponseModeFormPostRefused", func(t *testing.T) { caseResponseModeFormPostRefused(t, f) })
+
+	t.Run("Flow/PublicClientCodeAndRefresh", func(t *testing.T) { caseFlowPublicClient(t, f) })
+	t.Run("Flow/CIMDPrivateKeyJWTCodeAndRefresh", func(t *testing.T) { caseFlowCIMDPrivateKeyJWT(t, f) })
+	t.Run("Flow/DCRPrivateKeyJWTCodeAndRefresh", func(t *testing.T) { caseFlowDCRPrivateKeyJWT(t, f) })
+	t.Run("Refresh/RotatesAndReuseRevokesFamily", func(t *testing.T) { caseRefreshRotatesAndReuseRevokesFamily(t, f) })
+	t.Run("Refresh/LifetimeFromConfig", func(t *testing.T) { caseRefreshLifetimeFromConfig(t, f) })
+	t.Run("Revoke/AccessAndRefresh", func(t *testing.T) { caseRevokeAccessAndRefresh(t, f) })
+	t.Run("Revoke/AssertionChecked", func(t *testing.T) { caseRevokeAssertionChecked(t, f) })
+	t.Run("CIMD/RefusedDocumentFailsClosedThenRecovers", func(t *testing.T) {
+		caseCIMDRefusedDocumentFailsClosedThenRecovers(t, f)
+	})
 }
 
 func baseConfig() mcpauth.Config {

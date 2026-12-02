@@ -29,6 +29,15 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](../../docs
 - `Server.BeginSignIn` starts a sign-in of the app's own kind; its callback goes to `Finish` and never yields a code.
 - The upstream's `error` value is logged as an RFC 6749 code or `other`, never as sent.
 
+## Tokens and the protected resource
+
+- `Config.Issuer` is an origin alone; `Config.Resource` is `Issuer + "/mcp"`, the audience of every token, matched exactly.
+- `Config.RefreshTTL` is required: each refresh token's lifetime. A refresh returns a new pair and retires the previous one.
+- A refresh token sent again after its rotation answers `invalid_grant` and revokes the pair the first use returned: an agent that retries a refresh after a timeout signs the user out.
+- `POST /oauth/revoke` (RFC 7009) authenticates the client as the token endpoint does; either token revokes the whole grant; a failing store answers 503, never a false 200.
+- `Server.Verifier()` goes into go-sdk's `auth.RequireBearerToken` on `/mcp`; `UserID(ctx)` reads the user in the handler.
+- Every token use resolves the token's client again. While a CIMD client's document is refused, its tokens answer 500, not 401, so the client keeps them; they work again once the document is valid.
+
 ## Conformance
 
 `conformance.Run(t, factory)` runs the behavioral suite against the app's own wiring.

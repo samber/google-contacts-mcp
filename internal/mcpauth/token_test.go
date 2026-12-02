@@ -1,0 +1,328 @@
+package mcpauth_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/samber/google-contacts-mcp/internal/mcpauth"
+	"github.com/samber/google-contacts-mcp/internal/mcpauth/conformance"
+)
+
+const (
+	// revokePath is the revocation endpoint under test.
+	revokePath = "/oauth/revoke"
+	// Token request fields and the grants the tests send.
+	fieldGrantType    = "grant_type"
+	fieldRefreshToken = "refresh_token"
+	grantRefresh      = "refresh_token"
+	// otherResource is an audience no token of the test server may carry.
+	otherResource = "https://other.example.com/mcp"
+	// rowAccess is the kind of an access token row.
+	rowAccess = "access"
+	// verifierUnavailable is the fixed text a verifier failure of the server answers.
+	verifierUnavailable = "token verification is temporarily unavailable"
+)
+
+// signIn runs the flow client's authorization flow for b and redeems the
+// code; it returns the access and the refresh token.
+func (e *flowEnv) signIn(t *testing.T) (string, string) {
+	t.Helper()
+
+	back := e.approve(t, conformance.NewBrowser(t, e.srv.URL))
+	wantCodeRedirect(t, back, e.srv.URL)
+
+	a := e.post(t, tokenPath, url.Values{
+		fieldGrantType: {"authorization_code"}, paramCode: {back.Location().Query().Get(paramCode)},
+		"redirect_uri": {flowRedirect}, "code_verifier": {flowVerifier}, fieldClientID: {flowClientID},
+	})
+
+	access, _ := a.doc["access_token"].(string)
+	refresh, _ := a.doc[fieldRefreshToken].(string)
+
+	if a.status != http.StatusOK || access == "" || refresh == "" {
+		t.Fatalf("token answer = %d %s, want tokens", a.status, a.raw)
+	}
+
+	return access, refresh
+}
+
+// post sends form to path on the test server.
+func (e *flowEnv) post(t *testing.T, path string, form url.Values) tokenAnswer {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.srv.URL+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	return doTokenRequest(t, req)
+}
+
+func doTokenRequest(t *testing.T, req *http.Request) tokenAnswer {
+	t.Helper()
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", req.Method, req.URL.Path, err)
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		doc = nil
+	}
+
+	return tokenAnswer{status: resp.StatusCode, header: resp.Header, doc: doc, raw: string(raw)}
+}
+
+// callMCP calls the test server's /mcp with token and returns the answer.
+func (e *flowEnv) callMCP(t *testing.T, token string) tokenAnswer {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, e.srv.URL+mcpPath, nil)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	return doTokenRequest(t, req)
+}
+
+// editAccessRow rewrites the stored request of every access token row with edit.
+func (e *flowEnv) editAccessRow(t *testing.T, edit func(req map[string]any)) {
+	t.Helper()
+
+	var raw []byte
+	if err := e.db.QueryRowContext(t.Context(), `SELECT data FROM auth_tokens WHERE kind = ?`, rowAccess).Scan(&raw); err != nil {
+		t.Fatalf("read access row: %v", err)
+	}
+
+	var req map[string]any
+	if err := json.Unmarshal(raw, &req); err != nil {
+		t.Fatalf("decode access row: %v", err)
+	}
+
+	edit(req)
+
+	out, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("encode access row: %v", err)
+	}
+
+	if _, err := e.db.ExecContext(t.Context(), `UPDATE auth_tokens SET data = ? WHERE kind = ?`, out, rowAccess); err != nil {
+		t.Fatalf("write access row: %v", err)
+	}
+}
+
+// refreshForm is a refresh request of the flow client for refresh.
+func refreshForm(refresh string) url.Values {
+	return url.Values{fieldGrantType: {grantRefresh}, fieldRefreshToken: {refresh}, fieldClientID: {flowClientID}}
+}
+
+// resourceOf returns the one granted audience of a stored request, "" without one.
+func resourceOf(req map[string]any) string {
+	audiences, _ := req["granted_audience"].([]any)
+	if len(audiences) != 1 {
+		return ""
+	}
+
+	aud, _ := audiences[0].(string)
+
+	return aud
+}
+
+// TestVerifier_UserIDInContext checks that the verifier hands the token's
+// user to the protected resource, read back with mcpauth.UserID.
+func TestVerifier_UserIDInContext(t *testing.T) {
+	t.Parallel()
+
+	const userID = "user-42"
+
+	env := newFlowEnv(t, finishAs(userID))
+	access, _ := env.signIn(t)
+
+	a := env.callMCP(t, access)
+	if a.status != http.StatusOK || a.header.Get(headerUserID) != userID {
+		t.Fatalf("/mcp = %d with user %q, want 200 with %q", a.status, a.header.Get(headerUserID), userID)
+	}
+
+	if id, ok := mcpauth.UserID(context.Background()); ok || id != "" {
+		t.Fatalf("UserID without a token = %q, %v, want none", id, ok)
+	}
+}
+
+// TestVerifier_AudienceChecked checks that an access token passes only with
+// the resource as audience, the product scope and a user.
+func TestVerifier_AudienceChecked(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]func(req map[string]any){
+		"other audience": func(req map[string]any) { req["granted_audience"] = []string{otherResource} },
+		"no audience":    func(req map[string]any) { req["granted_audience"] = []string{} },
+		"resource with a trailing slash": func(req map[string]any) {
+			req["granted_audience"] = []string{resourceOf(req) + "/"}
+		},
+		"other scope": func(req map[string]any) { req["granted_scope"] = []string{"other"} },
+		"no user": func(req map[string]any) {
+			sess, _ := req["session"].(map[string]any)
+			sess["subject"] = ""
+		},
+	}
+
+	for name, edit := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			env := newFlowEnv(t, finishAs("user-1"))
+			access, _ := env.signIn(t)
+
+			if a := env.callMCP(t, access); a.status != http.StatusOK {
+				t.Fatalf("/mcp before the edit = %d, want 200", a.status)
+			}
+
+			env.editAccessRow(t, edit)
+
+			if a := env.callMCP(t, access); a.status != http.StatusUnauthorized {
+				t.Fatalf("/mcp = %d %s, want 401", a.status, a.raw)
+			}
+		})
+	}
+}
+
+// TestVerifier_StoreFailureIsServerError checks that a failing store answers
+// a fixed server error, never a 401 that would make the client sign in
+// again, and is logged at error by class.
+func TestVerifier_StoreFailureIsServerError(t *testing.T) {
+	t.Parallel()
+
+	for table, class := range map[string]string{"auth_clients": "client_store", "auth_tokens": "token_store"} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+
+			env := newFlowEnv(t, finishAs("user-1"))
+			access, _ := env.signIn(t)
+
+			if _, err := env.db.ExecContext(t.Context(), `DROP TABLE `+table); err != nil {
+				t.Fatalf("drop table: %v", err)
+			}
+
+			a := env.callMCP(t, access)
+			if a.status != http.StatusInternalServerError || !strings.Contains(a.raw, verifierUnavailable) ||
+				strings.Contains(a.raw, table) {
+				t.Fatalf("/mcp = %d %q, want 500 with the fixed text only", a.status, a.raw)
+			}
+
+			wantRecord(t, env.logs, slog.LevelError, func(r conformance.LogRecord) bool {
+				return r.Attrs["reason"] == class && !r.Contains(access)
+			})
+		})
+	}
+}
+
+// TestToken_RefreshReuseLogged checks that a reused refresh token is logged
+// at warn as a revoked family, naming the client and never a token.
+func TestToken_RefreshReuseLogged(t *testing.T) {
+	t.Parallel()
+
+	env := newFlowEnv(t, finishAs("user-1"))
+	_, refresh := env.signIn(t)
+
+	form := refreshForm(refresh)
+	if a := env.post(t, tokenPath, form); a.status != http.StatusOK {
+		t.Fatalf("first refresh = %d %s, want 200", a.status, a.raw)
+	}
+
+	env.post(t, tokenPath, form).wantError(t, http.StatusBadRequest, "invalid_grant")
+
+	wantRecord(t, env.logs, slog.LevelWarn, func(r conformance.LogRecord) bool {
+		return r.Attrs["client_id"] == flowClientID && strings.Contains(r.Message, "reuse") && !r.Contains(refresh)
+	})
+}
+
+// TestToken_RefreshAudienceExact checks that a refresh carries over only the
+// resource itself as audience: an audience under it, which fosite's default
+// prefix matching would accept, is refused.
+func TestToken_RefreshAudienceExact(t *testing.T) {
+	t.Parallel()
+
+	env := newFlowEnv(t, finishAs("user-1"))
+	_, refresh := env.signIn(t)
+
+	if _, err := env.db.ExecContext(t.Context(), `UPDATE auth_tokens SET data = CAST(json_set(CAST(data AS TEXT),
+		'$.granted_audience', json_array(?)) AS BLOB) WHERE kind = 'refresh'`, env.srv.URL+mcpPath+"/other"); err != nil {
+		t.Fatalf("edit refresh row: %v", err)
+	}
+
+	form := refreshForm(refresh)
+	if a := env.post(t, tokenPath, form); a.status == http.StatusOK {
+		t.Fatalf("refresh with an audience under the resource = 200 %s, want a refusal", a.raw)
+	}
+}
+
+// TestRevoke_StoreFailureIsUnavailable checks that a revocation the store
+// cannot carry out answers 503 (RFC 7009 section 2.2.1), not the 200 that
+// tells the client its token is gone.
+func TestRevoke_StoreFailureIsUnavailable(t *testing.T) {
+	t.Parallel()
+
+	env := newFlowEnv(t, finishAs("user-1"))
+	access, _ := env.signIn(t)
+
+	if _, err := env.db.ExecContext(t.Context(), `DROP TABLE auth_tokens`); err != nil {
+		t.Fatalf("drop table: %v", err)
+	}
+
+	env.post(t, revokePath, url.Values{"token": {access}, fieldClientID: {flowClientID}}).
+		wantError(t, http.StatusServiceUnavailable, "temporarily_unavailable")
+}
+
+// TestRevoke_RequiresFormBody checks that a body that is not form-encoded is
+// refused with no-store caching.
+func TestRevoke_RequiresFormBody(t *testing.T) {
+	t.Parallel()
+
+	env := newFlowEnv(t, finishAs("user-1"))
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, env.srv.URL+revokePath,
+		strings.NewReader(`{"token":"x"}`))
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+
+	a := doTokenRequest(t, req)
+	a.wantError(t, http.StatusBadRequest, "invalid_request")
+
+	if got := a.header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+}
+
+// wantRecord fails unless a record at level matches.
+func wantRecord(t *testing.T, logs *conformance.LogRecorder, level slog.Level, match func(conformance.LogRecord) bool) {
+	t.Helper()
+
+	for _, r := range logs.Records() {
+		if r.Level == level && match(r) {
+			return
+		}
+	}
+
+	t.Fatalf("no matching record at %v: %+v", level, logs.Records())
+}

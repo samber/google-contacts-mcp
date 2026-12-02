@@ -1,0 +1,455 @@
+package conformance
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-jose/go-jose/v3"
+)
+
+const (
+	// revokePath is the RFC 7009 revocation endpoint.
+	revokePath = "/oauth/revoke"
+	// grantRefresh is the refresh grant type.
+	grantRefresh = "refresh_token"
+	// Token request, token answer and revocation request fields.
+	fieldRefreshToken  = "refresh_token"
+	fieldAccessToken   = "access_token"
+	fieldTokenType     = "token_type"
+	fieldExpiresIn     = "expires_in"
+	fieldToken         = "token"
+	fieldTokenTypeHint = "token_type_hint"
+	// hintAccessToken and hintRefreshToken are the RFC 7009 token type hints.
+	hintAccessToken  = "access_token"
+	hintRefreshToken = "refresh_token"
+	// tokenTypeBearer is the only token type issued.
+	tokenTypeBearer = "bearer"
+	// headerWWWAuthenticate carries the challenge of a refused bearer token.
+	headerWWWAuthenticate = "WWW-Authenticate"
+	// resourceMetadataParam names the RFC 9728 metadata URL in that challenge.
+	resourceMetadataParam = "resource_metadata="
+	// shortRefreshTTL is the refresh token lifetime of the lifetime case: one
+	// refresh fits in it at once (fosite rounds expiries to the second), and
+	// it is short enough to wait out.
+	shortRefreshTTL = 2 * time.Second
+	// refreshExpiryWait outlasts shortRefreshTTL plus that rounding.
+	refreshExpiryWait = shortRefreshTTL + time.Second
+	// pastDocumentCache is beyond the longest a client document is cached (24 h).
+	pastDocumentCache = 25 * time.Hour
+	// documentPath is where a case publishes its client document.
+	documentPath = "/client.json"
+	// unknownToken is a value no server issued.
+	unknownToken = "not-an-issued-token"
+)
+
+// tokenPair is the access and refresh token of one token answer.
+type tokenPair struct{ access, refresh string }
+
+// wantTokenPair asserts a successful token answer with a bearer access token,
+// its lifetime, a refresh token and the product scope, and returns the pair.
+func wantTokenPair(t *testing.T, r tokenReply) tokenPair {
+	t.Helper()
+
+	wantTokens(t, r)
+
+	access, _ := r.doc[fieldAccessToken].(string)
+	refresh, _ := r.doc[fieldRefreshToken].(string)
+
+	if access == "" || refresh == "" {
+		t.Fatalf("token answer lacks an access or a refresh token: %s", r.raw)
+	}
+
+	if tt, _ := r.doc[fieldTokenType].(string); !strings.EqualFold(tt, tokenTypeBearer) {
+		t.Errorf("token_type = %q, want %s", tt, tokenTypeBearer)
+	}
+
+	if exp, _ := r.doc[fieldExpiresIn].(float64); exp <= 0 {
+		t.Errorf("expires_in = %v, want a positive lifetime", r.doc[fieldExpiresIn])
+	}
+
+	return tokenPair{access: access, refresh: refresh}
+}
+
+// wantGrantRefused asserts a 400 invalid_grant: the code or refresh token is
+// spent, revoked, expired or unknown.
+func wantGrantRefused(t *testing.T, r tokenReply) {
+	t.Helper()
+
+	if r.status != http.StatusBadRequest || r.doc["error"] != errInvalidGrant {
+		t.Fatalf("answer = %d %s, want 400 %s", r.status, r.raw, errInvalidGrant)
+	}
+}
+
+// wantRevoked asserts the RFC 7009 success answer: 200, whether the token
+// existed or not.
+func wantRevoked(t *testing.T, r tokenReply) {
+	t.Helper()
+
+	if r.status != http.StatusOK {
+		t.Fatalf("revocation answer = %d %s, want 200", r.status, r.raw)
+	}
+}
+
+// tokenClient signs in, refreshes and revokes at srv. It is public when key
+// is nil; otherwise every request carries a fresh assertion signed by key.
+type tokenClient struct {
+	srv *httptest.Server
+	id  string
+	key *keyClient
+}
+
+// authenticate adds the client's identification to form: its client_id, and
+// a fresh assertion for a private_key_jwt client.
+func (c tokenClient) authenticate(t *testing.T, form url.Values) url.Values {
+	t.Helper()
+
+	form.Set(fieldClientID, c.id)
+
+	if c.key != nil {
+		withAssertion(form, c.key.sign(t, c.key.claims(t, c.srv)))
+	}
+
+	return form
+}
+
+// signIn runs an authorization flow back to dcrRedirect and redeems the code.
+func (c tokenClient) signIn(t *testing.T) tokenPair {
+	t.Helper()
+
+	back := flowClient{srv: c.srv, id: c.id}.connect(t, authorizeParams(c.srv, c.id, dcrRedirect))
+
+	return wantTokenPair(t, postToken(t, c.srv, c.authenticate(t, url.Values{
+		fieldGrantType:    {grantAuthorization},
+		fieldCode:         {back.Get(fieldCode)},
+		fieldRedirectURI:  {dcrRedirect},
+		fieldCodeVerifier: {testCodeVerifier},
+	}), nil))
+}
+
+// refresh redeems refreshToken.
+func (c tokenClient) refresh(t *testing.T, refreshToken string) tokenReply {
+	t.Helper()
+
+	return postToken(t, c.srv, c.authenticate(t, refreshForm(refreshToken)), nil)
+}
+
+// revoke revokes token, with a token_type_hint unless hint is empty.
+func (c tokenClient) revoke(t *testing.T, token, hint string) tokenReply {
+	t.Helper()
+
+	form := url.Values{fieldToken: {token}}
+	if hint != "" {
+		form.Set(fieldTokenTypeHint, hint)
+	}
+
+	return postForm(t, c.srv, revokePath, c.authenticate(t, form), nil)
+}
+
+// refreshForm is a refresh request for refreshToken, without client authentication.
+func refreshForm(refreshToken string) url.Values {
+	return url.Values{fieldGrantType: {grantRefresh}, fieldRefreshToken: {refreshToken}}
+}
+
+// callMCP sends GET /mcp to srv with token as the bearer token and returns
+// the status and the WWW-Authenticate header.
+func callMCP(t *testing.T, srv *httptest.Server, token string) (int, string) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+resourcePath, nil)
+	if err != nil {
+		t.Fatalf("request /mcp: %v", err)
+	}
+
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /mcp: %v", err)
+	}
+
+	if err := resp.Body.Close(); err != nil {
+		t.Fatalf("close /mcp answer: %v", err)
+	}
+
+	return resp.StatusCode, resp.Header.Get(headerWWWAuthenticate)
+}
+
+// wantMCPAccepted asserts that /mcp let token through to the app: whatever
+// the app answers, it is neither a refusal of the token nor a server error.
+func wantMCPAccepted(t *testing.T, srv *httptest.Server, token string) {
+	t.Helper()
+
+	status, _ := callMCP(t, srv, token)
+	if status == http.StatusUnauthorized || status == http.StatusForbidden || status >= http.StatusInternalServerError {
+		t.Fatalf("/mcp answered %d, want the token accepted", status)
+	}
+}
+
+// wantMCPRefused asserts that /mcp refused token as invalid: a 401 whose
+// challenge points to the resource metadata, so the client signs in again.
+func wantMCPRefused(t *testing.T, srv *httptest.Server, token string) {
+	t.Helper()
+
+	status, challenge := callMCP(t, srv, token)
+	if status != http.StatusUnauthorized || !strings.Contains(challenge, resourceMetadataParam) {
+		t.Fatalf("/mcp answered %d (WWW-Authenticate %q), want 401 with resource_metadata", status, challenge)
+	}
+}
+
+// documentJSON encodes a client document.
+func documentJSON(t *testing.T, doc map[string]any) []byte {
+	t.Helper()
+
+	b, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("encode document: %v", err)
+	}
+
+	return b
+}
+
+// wantCodeAndRefresh signs c in, calls /mcp, refreshes, and calls /mcp with
+// the new access token.
+func wantCodeAndRefresh(t *testing.T, c tokenClient) {
+	t.Helper()
+
+	first := c.signIn(t)
+	wantMCPAccepted(t, c.srv, first.access)
+	// A refresh token is never a bearer token.
+	wantMCPRefused(t, c.srv, first.refresh)
+
+	second := wantTokenPair(t, c.refresh(t, first.refresh))
+	if second.access == first.access || second.refresh == first.refresh {
+		t.Errorf("refresh returned a token of the previous pair")
+	}
+
+	wantMCPAccepted(t, c.srv, second.access)
+}
+
+func caseFlowPublicClient(t *testing.T, f Factory) {
+	t.Helper()
+
+	srv := newServer(t, f)
+	wantCodeAndRefresh(t, tokenClient{srv: srv, id: registerPublicClient(t, srv)})
+}
+
+func caseFlowCIMDPrivateKeyJWT(t *testing.T, f Factory) {
+	t.Helper()
+
+	host := NewFakeClientHost(t)
+	cfg := baseConfig()
+	host.Trust(&cfg)
+	srv := f(t, NewFakeUpstream("user-1"), cfg)
+
+	key := newECKey(t)
+	id := host.URL(documentPath)
+	host.Set(documentPath, documentJSON(t, map[string]any{
+		fieldClientID:     id,
+		fieldClientName:   "Document App",
+		fieldRedirectURIs: []string{dcrRedirect},
+		fieldAuthMethod:   methodPrivateKeyJW,
+		fieldJWKS:         keySet(t, key),
+	}))
+
+	wantCodeAndRefresh(t, tokenClient{srv: srv, id: id, key: &keyClient{id: id, key: key, alg: jose.ES256}})
+}
+
+func caseFlowDCRPrivateKeyJWT(t *testing.T, f Factory) {
+	t.Helper()
+
+	srv := newServer(t, f)
+	kc := registerKeyClient(t, srv, newECKey(t), jose.ES256, "")
+	wantCodeAndRefresh(t, tokenClient{srv: srv, id: kc.id, key: &kc})
+}
+
+// caseRefreshRotatesAndReuseRevokesFamily pins rotation and the price of a
+// reuse. Each refresh returns a new pair and retires the previous one. A
+// refresh token sent twice, as by an agent retrying after a timeout, gets
+// invalid_grant the second time, and the pair the first use returned is
+// revoked with it (fosite's family revocation): the user signs in again.
+func caseRefreshRotatesAndReuseRevokesFamily(t *testing.T, f Factory) {
+	t.Helper()
+
+	srv := newServer(t, f)
+	c := tokenClient{srv: srv, id: registerPublicClient(t, srv)}
+
+	first := c.signIn(t)
+	second := wantTokenPair(t, c.refresh(t, first.refresh))
+
+	wantMCPRefused(t, srv, first.access)
+	wantMCPAccepted(t, srv, second.access)
+
+	// The same refresh token again, within the same second.
+	wantGrantRefused(t, c.refresh(t, first.refresh))
+
+	// The whole family is revoked: the pair the first use returned too.
+	wantMCPRefused(t, srv, second.access)
+	wantGrantRefused(t, c.refresh(t, second.refresh))
+
+	// A new sign-in starts a new, working family.
+	wantMCPAccepted(t, srv, c.signIn(t).access)
+}
+
+// caseRefreshLifetimeFromConfig issues refresh tokens for Config.RefreshTTL:
+// one works at once, and the rotated one is refused once that lifetime has
+// passed (in real time: fosite checks token times against the real clock).
+func caseRefreshLifetimeFromConfig(t *testing.T, f Factory) {
+	t.Helper()
+
+	cfg := baseConfig()
+	cfg.RefreshTTL = shortRefreshTTL
+	srv := f(t, NewFakeUpstream("user-1"), cfg)
+	c := tokenClient{srv: srv, id: registerPublicClient(t, srv)}
+
+	second := wantTokenPair(t, c.refresh(t, c.signIn(t).refresh))
+
+	time.Sleep(refreshExpiryWait)
+	wantGrantRefused(t, c.refresh(t, second.refresh))
+}
+
+// caseRevokeAccessAndRefresh revokes a grant (RFC 7009) by either of its
+// tokens, with or without a hint: both tokens stop working. An unknown token
+// answers 200; nobody revokes another client's tokens, nor without naming a
+// client.
+func caseRevokeAccessAndRefresh(t *testing.T, f Factory) {
+	t.Helper()
+
+	srv := newServer(t, f)
+	c := tokenClient{srv: srv, id: registerPublicClient(t, srv)}
+
+	for _, by := range []struct {
+		refresh bool
+		hint    string
+	}{
+		{refresh: false, hint: hintAccessToken},
+		{refresh: true, hint: hintRefreshToken},
+		{refresh: false},
+		{refresh: true},
+	} {
+		pair := c.signIn(t)
+
+		token := pair.access
+		if by.refresh {
+			token = pair.refresh
+		}
+
+		wantRevoked(t, c.revoke(t, token, by.hint))
+		wantMCPRefused(t, srv, pair.access)
+		wantGrantRefused(t, c.refresh(t, pair.refresh))
+	}
+
+	wantRevoked(t, c.revoke(t, unknownToken, ""))
+
+	pair := c.signIn(t)
+
+	other := tokenClient{srv: srv, id: registerPublicClient(t, srv)}
+	if r := other.revoke(t, pair.access, hintAccessToken); r.status >= http.StatusInternalServerError {
+		t.Fatalf("revocation by another client = %d %s, want no server error", r.status, r.raw)
+	}
+
+	anonymous := postForm(t, srv, revokePath, url.Values{fieldToken: {pair.access}}, nil)
+	if anonymous.status != http.StatusBadRequest && anonymous.status != http.StatusUnauthorized {
+		t.Fatalf("revocation naming no client = %d %s, want 400 or 401", anonymous.status, anonymous.raw)
+	}
+
+	wantMCPAccepted(t, srv, pair.access)
+	wantTokenPair(t, c.refresh(t, pair.refresh))
+}
+
+// caseRevokeAssertionChecked authenticates a private_key_jwt client at the
+// revocation endpoint as at the token endpoint: nothing is revoked without a
+// valid, unspent assertion.
+func caseRevokeAssertionChecked(t *testing.T, f Factory) {
+	t.Helper()
+
+	srv := newServer(t, f)
+	kc := registerKeyClient(t, srv, newECKey(t), jose.ES256, "")
+	c := tokenClient{srv: srv, id: kc.id, key: &kc}
+
+	// spent authenticates a refresh, so its jti is used up.
+	spent := kc.sign(t, kc.claims(t, srv))
+	refresh := refreshForm(c.signIn(t).refresh)
+	refresh.Set(fieldClientID, kc.id)
+	pair := wantTokenPair(t, postToken(t, srv, withAssertion(refresh, spent), nil))
+
+	now := time.Now()
+	expired := kc.claims(t, srv)
+	expired[claimIssuedAt] = now.Add(-2 * assertionTTL).Unix()
+	expired[claimNotBefore] = expired[claimIssuedAt]
+	expired[claimExpiry] = now.Add(-assertionTTL).Unix()
+
+	wrongAud := kc.claims(t, srv)
+	wrongAud[claimAudience] = srv.URL + revokePath
+
+	impostor := keyClient{id: kc.id, key: newECKey(t), alg: jose.ES256}
+
+	for _, refused := range []struct{ assertion, mention string }{
+		{assertion: "", mention: "client_assertion"},
+		{assertion: spent, mention: "jti"},
+		{assertion: kc.sign(t, expired), mention: "exp"},
+		{assertion: kc.sign(t, wrongAud), mention: "aud"},
+		{assertion: impostor.sign(t, impostor.claims(t, srv))},
+	} {
+		form := url.Values{fieldToken: {pair.access}, fieldClientID: {kc.id}}
+		if refused.assertion != "" {
+			withAssertion(form, refused.assertion)
+		}
+
+		wantInvalidClient(t, postForm(t, srv, revokePath, form, nil), refused.mention)
+		wantMCPAccepted(t, srv, pair.access)
+	}
+
+	wantRevoked(t, c.revoke(t, pair.access, hintAccessToken))
+	wantMCPRefused(t, srv, pair.access)
+	wantGrantRefused(t, c.refresh(t, pair.refresh))
+}
+
+// caseCIMDRefusedDocumentFailsClosedThenRecovers withdraws the document of a
+// signed-in client. Once the cached copy expires, its tokens stop working,
+// without being revoked or reported invalid (a 401 would make the client
+// drop them); once the document is valid again, the same tokens work.
+func caseCIMDRefusedDocumentFailsClosedThenRecovers(t *testing.T, f Factory) {
+	t.Helper()
+
+	host := NewFakeClientHost(t)
+	clock := &offsetClock{}
+	cfg := baseConfig()
+	host.Trust(&cfg)
+	cfg.Now = clock.now
+	srv := f(t, NewFakeUpstream("user-1"), cfg)
+
+	id := host.URL(documentPath)
+	valid := documentJSON(t, map[string]any{
+		fieldClientID: id, fieldClientName: "Document App", fieldRedirectURIs: []string{dcrRedirect},
+	})
+	host.Set(documentPath, valid)
+
+	c := tokenClient{srv: srv, id: id}
+	pair := c.signIn(t)
+	wantMCPAccepted(t, srv, pair.access)
+
+	// The document turns into an invalid 200, and the cached copy expires.
+	host.Set(documentPath, documentJSON(t, map[string]any{fieldClientID: id, fieldRedirectURIs: []string{}}))
+	clock.advance(pastDocumentCache)
+
+	if status, _ := callMCP(t, srv, pair.access); status < http.StatusInternalServerError {
+		t.Fatalf("/mcp answered %d while the client's document is refused, want a server error", status)
+	}
+
+	if r := c.refresh(t, pair.refresh); r.status == http.StatusOK {
+		t.Fatalf("refresh succeeded while the client's document is refused: %s", r.raw)
+	}
+
+	host.Set(documentPath, valid)
+	wantMCPAccepted(t, srv, pair.access)
+	wantMCPAccepted(t, srv, wantTokenPair(t, c.refresh(t, pair.refresh)).access)
+}

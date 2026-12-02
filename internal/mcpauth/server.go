@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 )
@@ -70,10 +69,6 @@ func New(cfg Config, st *Store, up Upstream) (*Server, error) {
 
 	if st == nil || up == nil {
 		return nil, errors.New("mcpauth: store and upstream are required")
-	}
-
-	if cfg.Resource == "" {
-		cfg.Resource = cfg.Issuer + pathMCP
 	}
 
 	if cfg.Logger == nil {
@@ -149,12 +144,21 @@ func (s *Server) buildProvider() error {
 		ClientAuthenticationStrategy: s.authenticateClient,
 		// fosite's default fetcher would bypass the SSRF guard.
 		JWKSFetcherStrategy: s.keys,
+		// fosite's default matches audiences by URL prefix, which would let
+		// a client ask for any resource under Resource; only Resource itself
+		// is granted.
+		AudienceMatchingStrategy: fosite.ExactAudienceMatchingStrategy,
+		// Introspection serves the verifier only: a refresh token is never
+		// looked up as a bearer token.
+		DisableRefreshTokenValidation: true,
 	}
 
-	storage := &fositeStore{Store: s.st, clients: s.clients, log: s.log}
+	storage := &fositeStore{Store: s.st, clients: s.clients, log: s.log, resource: s.cfg.Resource}
 	provider := compose.Compose(fcfg, storage, compose.NewOAuth2HMACStrategy(fcfg),
 		compose.OAuth2AuthorizeExplicitFactory,
 		compose.OAuth2RefreshTokenGrantFactory,
+		compose.OAuth2TokenRevocationFactory,
+		compose.OAuth2TokenIntrospectionFactory,
 		compose.OAuth2PKCEFactory,
 	)
 
@@ -172,14 +176,28 @@ func (s *Server) buildProvider() error {
 }
 
 // validateConfig refuses a config New cannot serve, and the test hooks
-// outside a test binary.
+// outside a test binary. An empty Resource becomes Issuer + "/mcp".
 func validateConfig(cfg *Config) error {
 	if err := validateIssuer(cfg.Issuer); err != nil {
 		return err
 	}
 
+	if cfg.Resource == "" {
+		cfg.Resource = cfg.Issuer + pathMCP
+	}
+
+	if cfg.Resource != cfg.Issuer+pathMCP {
+		return fmt.Errorf("mcpauth: resource %q must be the issuer followed by %s", cfg.Resource, pathMCP)
+	}
+
 	if cfg.Scope == "" {
 		return errors.New("mcpauth: scope is required")
+	}
+
+	// fosite reads zero as its own 30-day default and a negative value as
+	// never expiring: each product sets its lifetime explicitly.
+	if cfg.RefreshTTL <= 0 {
+		return errors.New("mcpauth: refresh token lifetime must be positive")
 	}
 
 	if err := validateCallbackPath(cfg.CallbackPath); err != nil {
@@ -219,11 +237,14 @@ func validateCallbackPath(p string) error {
 	return nil
 }
 
-// validateIssuer accepts https, or http on a loopback host.
+// validateIssuer accepts an origin alone: https, or http on a loopback host,
+// with no path, query, fragment or userinfo. Every endpoint and the resource
+// are built by appending a path to it.
 func validateIssuer(issuer string) error {
 	u, err := url.Parse(issuer)
-	if err != nil || u.Host == "" || strings.HasSuffix(issuer, "/") {
-		return fmt.Errorf("mcpauth: invalid issuer %q", issuer)
+	if err != nil || u.Host == "" || u.Opaque != "" || u.User != nil || u.Path != "" ||
+		strings.ContainsAny(issuer, "?#") {
+		return fmt.Errorf("mcpauth: invalid issuer %q: want an origin alone", issuer)
 	}
 
 	switch u.Scheme {
@@ -239,8 +260,8 @@ func validateIssuer(issuer string) error {
 	return fmt.Errorf("mcpauth: issuer %q must be https or loopback http", issuer)
 }
 
-// Mount registers the discovery, authorization, upstream callback, token and
-// registration handlers on mux.
+// Mount registers the discovery, authorization, upstream callback, token,
+// revocation and registration handlers on mux.
 func (s *Server) Mount(mux *http.ServeMux) {
 	prm := s.resourceMetadataHandler()
 	mux.HandleFunc("GET "+pathASMetadata, s.serveASMetadata)
@@ -250,6 +271,7 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+pathConsent, s.serveConsent)
 	mux.HandleFunc("GET "+s.cfg.CallbackPath, s.serveCallback)
 	mux.HandleFunc("POST "+pathToken, s.serveToken)
+	mux.HandleFunc("POST "+pathRevoke, s.serveRevoke)
 
 	if s.cfg.EnableDCR {
 		mux.HandleFunc("POST "+pathRegister, s.serveRegister)
@@ -262,11 +284,4 @@ func (s *Server) Clients() *ClientResolver { return s.clients }
 // ResourceMetadataURL is the RFC 9728 URL that 401 answers on the resource point to.
 func (s *Server) ResourceMetadataURL() string {
 	return s.cfg.Issuer + pathResourceMetadata
-}
-
-// Verifier checks bearer tokens presented on the protected resource.
-func (s *Server) Verifier() auth.TokenVerifier {
-	return func(context.Context, string, *http.Request) (*auth.TokenInfo, error) {
-		return nil, auth.ErrInvalidToken
-	}
 }

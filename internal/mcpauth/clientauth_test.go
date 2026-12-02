@@ -83,12 +83,13 @@ func newAuthEnv(t *testing.T) *authEnv {
 	t.Cleanup(env.srv.Close)
 
 	cfg := mcpauth.Config{
-		Issuer:   env.srv.URL,
-		Resource: env.srv.URL + "/mcp",
-		Scope:    authScope,
-		Secret:   []byte(strings.Repeat("k", mcpauth.MinSecretBytes)),
-		Logger:   env.logs.Logger(),
-		Metrics:  env.metrics,
+		Issuer:     env.srv.URL,
+		Resource:   env.srv.URL + "/mcp",
+		Scope:      authScope,
+		Secret:     []byte(strings.Repeat("k", mcpauth.MinSecretBytes)),
+		RefreshTTL: flowRefreshTTL,
+		Logger:     env.logs.Logger(),
+		Metrics:    env.metrics,
 		// CallbackPath is required; no case here reaches it.
 		CallbackPath: conformance.CallbackPath,
 	}

@@ -63,11 +63,12 @@ func newDCREnv(t *testing.T) *dcrEnv {
 	t.Cleanup(env.srv.Close)
 
 	as, err := mcpauth.New(mcpauth.Config{
-		Issuer:    env.srv.URL,
-		Scope:     "contacts",
-		Secret:    []byte(strings.Repeat("k", mcpauth.MinSecretBytes)),
-		EnableDCR: true,
-		Logger:    env.logs.Logger(),
+		Issuer:     env.srv.URL,
+		Scope:      "contacts",
+		Secret:     []byte(strings.Repeat("k", mcpauth.MinSecretBytes)),
+		RefreshTTL: flowRefreshTTL,
+		EnableDCR:  true,
+		Logger:     env.logs.Logger(),
 		// CallbackPath is required; no case here reaches it.
 		CallbackPath: conformance.CallbackPath,
 		Now:          env.clock.now,

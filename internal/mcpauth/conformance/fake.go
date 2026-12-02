@@ -63,6 +63,29 @@ func (f *FakeUpstream) Finish(http.ResponseWriter, *http.Request, *mcpauth.Pendi
 	return mcpauth.FinishResult{UserID: f.userID}, nil
 }
 
+// offsetClock runs with the real clock plus an offset a case advances. Set as
+// Config.Now, it moves the server's own caches and budgets forward, while
+// fosite keeps checking token and assertion times against the real clock, so
+// tokens issued before an advance stay valid.
+type offsetClock struct {
+	mu     sync.Mutex
+	offset time.Duration
+}
+
+func (c *offsetClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return time.Now().Add(c.offset)
+}
+
+func (c *offsetClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.offset += d
+}
+
 // hostAnswer is what a ClientHost path answers.
 type hostAnswer struct {
 	status int

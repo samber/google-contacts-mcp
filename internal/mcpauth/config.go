@@ -8,15 +8,19 @@ import (
 
 // Config holds the per-product settings of the authorization server.
 type Config struct {
-	// Issuer is the public base URL: https, or http on a loopback host.
+	// Issuer is the public origin: https, or http on a loopback host, with
+	// no path, query or fragment.
 	Issuer string
-	// Resource is the protected resource identifier, Issuer + "/mcp".
+	// Resource is the protected resource identifier and the audience of
+	// every token: Issuer + "/mcp", the only value New accepts. Empty selects it.
 	Resource string
 	// Scope is the single scope the product grants.
 	Scope string
 	// ScopeSentence is the plain sentence the consent page shows for Scope.
 	ScopeSentence string
-	// RefreshTTL is the lifetime of a refresh token family.
+	// RefreshTTL is how long a refresh token stays valid. Each refresh
+	// issues a new one valid as long again, so a user who connects at least
+	// once per RefreshTTL stays signed in. Required: New refuses zero or less.
 	RefreshTTL time.Duration
 	// EnableDCR turns on POST /oauth/register.
 	EnableDCR bool

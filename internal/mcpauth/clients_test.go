@@ -110,12 +110,13 @@ func newResolverEnv(t *testing.T, loopback bool, alsoTrusted ...*conformance.Cli
 	env.store = mcpauth.OpenStore(env.db, env.clock.now)
 
 	cfg := mcpauth.Config{
-		Issuer:  "https://mcp.example.com",
-		Scope:   "contacts",
-		Secret:  []byte(strings.Repeat("k", mcpauth.MinSecretBytes)),
-		Logger:  env.logs.Logger(),
-		Metrics: env.metrics,
-		Now:     env.clock.now,
+		Issuer:     "https://mcp.example.com",
+		Scope:      "contacts",
+		Secret:     []byte(strings.Repeat("k", mcpauth.MinSecretBytes)),
+		RefreshTTL: flowRefreshTTL,
+		Logger:     env.logs.Logger(),
+		Metrics:    env.metrics,
+		Now:        env.clock.now,
 		// CallbackPath is required; no case here reaches it.
 		CallbackPath: conformance.CallbackPath,
 	}

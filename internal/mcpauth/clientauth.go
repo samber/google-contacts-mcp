@@ -539,22 +539,25 @@ type authClient struct {
 
 // fositeStore is the storage fosite runs on: the package store, with clients
 // resolved through the ClientResolver (CIMD documents are fetched on first
-// use) and handed to fosite as providerClients.
+// use) and handed to fosite as providerClients. Token lookups resolve the
+// token's client the same way (token.go).
 type fositeStore struct {
 	*Store
 
 	clients *ClientResolver
 	log     *slog.Logger
+	// resource is the one audience every client may be granted.
+	resource string
 }
 
 // GetClient implements fosite.ClientManager.
 func (f *fositeStore) GetClient(ctx context.Context, id string) (fosite.Client, error) {
 	if a, ok := ctx.Value(authClientKey{}).(authClient); ok && a.clientID == id {
-		return &providerClient{Client: a.client, assertionAlg: a.alg}, nil
+		return &providerClient{Client: a.client, audience: f.resource, assertionAlg: a.alg}, nil
 	}
 
 	if a, ok := ctx.Value(authorizeClientKey{}).(authorizeClient); ok && a.clientID == id {
-		return &providerClient{Client: a.client, approvedRedirect: a.redirect}, nil
+		return &providerClient{Client: a.client, audience: f.resource, approvedRedirect: a.redirect}, nil
 	}
 
 	resolved, err := f.clients.GetClient(ctx, id)
@@ -562,12 +565,17 @@ func (f *fositeStore) GetClient(ctx context.Context, id string) (fosite.Client, 
 		return nil, err
 	}
 
+	return f.wrap(resolved)
+}
+
+// wrap hands a resolved client to fosite as a providerClient.
+func (f *fositeStore) wrap(resolved fosite.Client) (*providerClient, error) {
 	c, ok := resolved.(*Client)
 	if !ok {
 		return nil, fmt.Errorf("mcpauth: resolved client has type %T", resolved)
 	}
 
-	return &providerClient{Client: c}, nil
+	return &providerClient{Client: c, audience: f.resource}, nil
 }
 
 // ClientAssertionJWTValid implements fosite.ClientManager. It is advisory:
@@ -608,6 +616,8 @@ func (f *fositeStore) SetClientAssertionJWT(ctx context.Context, jti string, exp
 type providerClient struct {
 	*Client
 
+	// audience is the protected resource, the one audience the client may be granted.
+	audience string
 	// assertionAlg is the header alg of the assertion being verified; empty
 	// outside a token request that carries one.
 	assertionAlg string
@@ -620,6 +630,11 @@ var (
 	_ fosite.OpenIDConnectClient = (*providerClient)(nil)
 	_ fosite.ResponseModeClient  = (*providerClient)(nil)
 )
+
+// GetAudience implements fosite.Client. fosite matches a requested audience,
+// and the audience a refresh carries over, against this list, exactly
+// (fosite.ExactAudienceMatchingStrategy): the resource is the only one.
+func (c *providerClient) GetAudience() fosite.Arguments { return fosite.Arguments{c.audience} }
 
 // GetResponseModes implements fosite.ResponseModeClient. fosite refuses any
 // explicit response_mode of a client without it; query is the one mode a

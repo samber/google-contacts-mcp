@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
+
 	"github.com/samber/google-contacts-mcp/internal/mcpauth"
 	"github.com/samber/google-contacts-mcp/internal/mcpauth/conformance"
 )
@@ -49,6 +51,12 @@ const (
 	// paramCode carries an authorization code; rowCode is the kind of its token row.
 	paramCode = "code"
 	rowCode   = "code"
+	// mcpPath is the protected resource of the test mux; headerUserID is
+	// where it echoes mcpauth.UserID.
+	mcpPath      = "/mcp"
+	headerUserID = "X-User-ID"
+	// flowRefreshTTL is a product's refresh token lifetime.
+	flowRefreshTTL = 180 * 24 * time.Hour
 )
 
 // flowChallenge is the S256 PKCE challenge of flowVerifier.
@@ -163,6 +171,7 @@ func newFlowEnv(t *testing.T, finish finishFunc, opts ...func(*mcpauth.Config)) 
 		CallbackPath:  conformance.CallbackPath,
 		EnableDCR:     true,
 		Secret:        []byte(strings.Repeat("k", mcpauth.MinSecretBytes)),
+		RefreshTTL:    flowRefreshTTL,
 		Logger:        env.logs.Logger(),
 	}
 	for _, o := range opts {
@@ -182,6 +191,16 @@ func newFlowEnv(t *testing.T, finish finishFunc, opts ...func(*mcpauth.Config)) 
 			http.Error(w, "sign-in refused", http.StatusInternalServerError)
 		}
 	})
+	// The protected resource names the user the verifier put in the context.
+	mux.Handle(mcpPath, auth.RequireBearerToken(as.Verifier(), &auth.RequireBearerTokenOptions{
+		ResourceMetadataURL: as.ResourceMetadataURL(),
+	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := mcpauth.UserID(r.Context()); ok {
+			w.Header().Set(headerUserID, id)
+		}
+
+		w.WriteHeader(http.StatusOK)
+	})))
 
 	return env
 }
