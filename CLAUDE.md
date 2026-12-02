@@ -61,12 +61,16 @@ Other `make` targets: `build`, `coverage` (writes `cover.out`, `cover.html`), `b
 - Hidden files (`.DS_Store`) are neither hashed nor copied.
 - Copy by hand, once per target. The commands run on GNU and BSD/macOS. Targets: trakt-mcp (`internal/mcpauth`, prefix `github.com/samber/trakt-mcp/internal/mcpauth`) and car-mcp (`tesla/internal/mcpauth`, prefix `github.com/samber/car-mcp/tesla/internal/mcpauth`).
   1. In GC: edit `internal/mcpauth`, run `make mcpauth-source`, run the gates, commit the edit and `SOURCE` together.
-  2. In the target module root, replace the directory with GC's, hidden files excluded:
+  2. In the target module root, replace the directory with GC's, hidden files excluded. Copy only a committed package: `git -C "$GC" status --porcelain -- internal/mcpauth` must print nothing, or `SOURCE` does not match the copied tree.
      ```sh
      GC=/path/to/google-contacts-mcp
      DST=internal/mcpauth                                  # car-mcp: tesla/internal/mcpauth
-     rm -rf "$DST" && mkdir -p "$(dirname "$DST")" && cp -R "$GC/internal/mcpauth" "$DST"
-     find "$DST" -mindepth 1 -name '.*' -prune -exec rm -rf {} +
+     if [ -n "$(git -C "$GC" status --porcelain -- internal/mcpauth)" ]; then
+       echo "GC internal/mcpauth has uncommitted changes: commit them first" >&2
+     else
+       rm -rf "$DST" && mkdir -p "$(dirname "$DST")" && cp -R "$GC/internal/mcpauth" "$DST"
+       find "$DST" -mindepth 1 -name '.*' -prune -exec rm -rf {} +
+     fi
      ```
   3. Rewrite the import prefix in every file of the copy:
      ```sh

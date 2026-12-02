@@ -42,7 +42,10 @@ type Config struct {
 	// RenderPage's data as .Data and the product's identity as .Brand.
 	// Optional; a name of the package's own pages is refused.
 	PageTemplates fs.FS
-	// Secret is the key material for signed cookies and state; at least MinSecretBytes.
+	// Secret keys the HMAC that signs authorization codes, access tokens and
+	// refresh tokens (through a key derived by HKDF); at least MinSecretBytes.
+	// It keys nothing else: the sign-in binding cookie and its CSRF value are
+	// random.
 	Secret []byte
 	// RotatedSecrets holds earlier values of Secret, newest first; may be
 	// empty. Tokens signed under one of them still verify, so replacing

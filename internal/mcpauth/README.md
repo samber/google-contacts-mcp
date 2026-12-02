@@ -2,7 +2,7 @@
 
 Shared OAuth 2.1 authorization server for remote MCP servers. Imports only the standard library and third-party modules; no other package of the host module.
 
-Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](../../docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md).
+Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](https://github.com/samber/google-contacts-mcp/blob/main/docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md).
 
 ## The standard
 
@@ -34,7 +34,7 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](../../docs
 - `Config.Issuer` is an origin alone; `Config.Resource` is `Issuer + "/mcp"`, the audience of every token, matched exactly.
 - `Config.RefreshTTL` is required: each refresh token's lifetime. A refresh returns a new pair and retires the previous one.
 - Tokens are opaque and HMAC-signed with a key derived (HKDF) from `Config.Secret`. `Config.RotatedSecrets` lists earlier secrets, newest first, each at least `MinSecretBytes`: tokens they signed still verify, and a refresh returns a pair signed with `Secret`. Keep an old secret listed until the tokens it signed expire (`RefreshTTL`); removing it signs their users out.
-- A refresh token sent again within 30 s of its first rotation (an agent retrying after a timeout) gets a new pair. Only the latest pair of a family lives: the pair the first use returned stops working, and its refresh token, never presented, counts as a reuse. A retry never extends the window.
+- A refresh token sent again within 30 s of its first rotation (an agent retrying after a timeout) gets a new pair. The window end is stored in whole seconds, so it lasts 29 to 30 s. Only the latest pair of a family lives: the pair the first use returned stops working, and its refresh token, never presented, counts as a reuse. A retry never extends the window.
 - A refresh token sent again past that window, or after its family was revoked or moved on, answers `invalid_grant` and revokes the whole family: the user signs in again. A thief replaying a token inside the window revokes the legitimate pair, whose next refresh then revokes the thief's.
 - A code or refresh token whose MAC does not verify under `Secret` or a rotated secret (its secret was removed, or it is forged) answers `invalid_grant`, never `invalid_request`: MCP clients start a new sign-in on it.
 - Each refresh rotates and stores the new pair in one transaction (the store implements fosite's `storage.Transactional`): concurrent refreshes of one family run one after the other and leave one pair, and a failed refresh keeps the presented token.
@@ -58,6 +58,15 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](../../docs
 
 - `Config.Metrics` receives `ClientAuth(result)`, `KeySetFetch(result)`, `DocumentRefused(reason)` and `Grant(kind)`; nil selects a no-op. Every label value comes from a fixed set of the package.
 - `Grant(kind)` counts token responses; `kind` is the grant type: `GrantAuthorizationCode` (`authorization_code`) or `GrantRefreshToken` (`refresh_token`).
+
+## App-side contract
+
+- Run `Migrate` (or the files of `Migrations`) before the app's own migrations.
+- Add the `mcpauth/NNN_*.sql` names of `Migrations` to the app's unknown-migration guard, so a database migrated by a newer binary is refused.
+- Call `Store.DeleteUserRows` inside the app's user-deletion transaction.
+- Run `Store.DeleteExpired` hourly and `Store.PurgeUnusedClients` daily.
+- Never hold an app transaction across a call into the package: both share the one-connection pool, so it deadlocks. `DeleteUserRows` takes the caller's transaction by design.
+- `Pending` app data (`Pending.SetAppData`) is stored unencrypted: never park secrets in it.
 
 ## Conformance
 

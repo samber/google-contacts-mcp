@@ -67,7 +67,8 @@ const (
 
 // refreshReuseGrace is how long a rotated refresh token works again after its
 // first rotation: an agent that retries a refresh after a timeout, whose answer
-// it never got, keeps the user signed in.
+// it never got, keeps the user signed in. grace_until is stored in whole
+// seconds, so the effective window is 29 to 30 s.
 const refreshReuseGrace = 30 * time.Second
 
 // storedFormKeys are the authorize-request parameters fosite reads back from
@@ -659,8 +660,11 @@ type sqlConn interface {
 }
 
 // conn returns the transaction BeginTX opened for ctx, else the database.
-// Every token method reads through it: on a one-connection pool, a
-// statement outside the open transaction would wait for it forever.
+// Every token, code and grant statement runs through it: on a one-connection
+// pool, a statement outside the open transaction would wait for it forever.
+// The client lookup getToken reaches (ClientResolver, then ClientByID) and
+// the other client and assertion statements run on s.db: fosite v0.49 calls
+// none of them inside its transaction.
 func (s *Store) conn(ctx context.Context) sqlConn {
 	if tx, ok := ctx.Value(txKey{}).(*sql.Tx); ok {
 		return tx
@@ -771,8 +775,12 @@ func (s *Store) getCode(ctx context.Context, signature string, session fosite.Se
 
 // InvalidateAuthorizeCodeSession implements oauth2.AuthorizeCodeStorage.
 // Only an active code is flipped, so of two concurrent exchanges of one code
-// exactly one succeeds; the other gets fosite.ErrInvalidatedAuthorizeCode,
-// which fosite turns into a rejected token request before storing any token.
+// exactly one succeeds. When both have passed PKCE, the other gets
+// fosite.ErrInvalidatedAuthorizeCode here (or from its second code read);
+// fosite wraps any storage error at that stage as server_error, so it
+// answers 500 server_error and stores no token. A replay after the first
+// exchange completed is refused earlier, at the code read: 400
+// invalid_grant, and fosite revokes the tokens the first exchange issued.
 func (s *Store) InvalidateAuthorizeCodeSession(ctx context.Context, signature string) error {
 	res, err := s.conn(ctx).ExecContext(ctx,
 		`UPDATE auth_tokens SET active = 0 WHERE kind = ? AND signature = ? AND active = 1`, kindCode, signature)

@@ -142,7 +142,7 @@ func (s *Server) logTokenError(ctx context.Context, r *http.Request, ar fosite.A
 	if grant == GrantRefreshToken {
 		switch {
 		case errors.Is(err, fosite.ErrInactiveToken):
-			s.log.WarnContext(ctx, "mcpauth: refresh token reused after rotation or revocation, token family revoked",
+			s.log.WarnContext(ctx, "mcpauth: refresh token reused past its grace window or after revocation, token family revoked",
 				slog.String("client_id", requesterClientID(ar)))
 
 			return
@@ -322,7 +322,8 @@ func (f *fositeStore) GetRefreshTokenSession(ctx context.Context, signature stri
 
 // RotateRefreshToken implements oauth2.RefreshTokenStorage. A refresh token
 // presented again inside its grace window is noted at info, so retries that
-// would otherwise have signed users out stay visible.
+// would otherwise have signed users out stay visible. The note comes before
+// fosite commits the rotation, so it does not mean the new pair was issued.
 func (f *fositeStore) RotateRefreshToken(ctx context.Context, requestID, signature string) error {
 	graced, err := f.rotateRefreshToken(ctx, requestID, signature)
 	if err != nil {
@@ -330,7 +331,7 @@ func (f *fositeStore) RotateRefreshToken(ctx context.Context, requestID, signatu
 	}
 
 	if graced {
-		f.log.InfoContext(ctx, "mcpauth: refresh token presented again inside its grace window, rotated again")
+		f.log.InfoContext(ctx, "mcpauth: refresh token presented again inside its grace window")
 	}
 
 	return nil
