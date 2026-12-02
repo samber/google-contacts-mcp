@@ -53,6 +53,7 @@ const (
 	fetchClassNetwork          = "network"
 	fetchClassContentType      = "content_type"
 	fetchClassTooLarge         = "too_large"
+	fetchClassRedirect         = "redirect"
 	fetchClassStatusPrefix     = "status_"
 )
 
@@ -63,6 +64,9 @@ var (
 	// errFetchBudgetSpent reports a fetch refused because the guard's global
 	// budget is spent: a passing condition, like an outage.
 	errFetchBudgetSpent = errors.New("mcpauth: outbound fetch budget spent, retry later")
+	// errRedirectRefused is the only text a refused redirect produces: the
+	// target is the sender's and is never quoted.
+	errRedirectRefused = errors.New("mcpauth: fetch: answered with a redirect")
 )
 
 // fetchStatusError reports a document answered with a non-200 status.
@@ -127,12 +131,15 @@ type guardedClient struct {
 	allowAddr func(netip.Addr) bool
 	budget    *bucket
 	now       func() time.Time
+	// followRedirects is true unless the fetched document must come from its
+	// URL itself; then a redirect is a refused document.
+	followRedirects bool
 }
 
 // newGuardedClient returns a client whose dials and redirects are checked by
 // the SSRF guard, with its own fetch budget read on the clock now.
 func newGuardedClient(opts guardOptions, now func() time.Time) *guardedClient {
-	g := &guardedClient{allowAddr: isPublicAddr, budget: newBucket(fetchRate, fetchBurst), now: now}
+	g := &guardedClient{allowAddr: isPublicAddr, budget: newBucket(fetchRate, fetchBurst), now: now, followRedirects: true}
 	if opts.allowLoopback {
 		g.allowAddr = func(a netip.Addr) bool { return a.IsLoopback() || isPublicAddr(a) }
 	}
@@ -177,6 +184,11 @@ func (g *guardedClient) dialControl(_, address string, _ syscall.RawConn) error 
 }
 
 func (g *guardedClient) checkRedirect(req *http.Request, via []*http.Request) error {
+	if !g.followRedirects {
+		// get turns the redirect answer itself into a refused document.
+		return http.ErrUseLastResponse
+	}
+
 	if len(via) > maxRedirects {
 		return fmt.Errorf("mcpauth: fetch: more than %d redirects", maxRedirects)
 	}
@@ -229,6 +241,10 @@ func (g *guardedClient) get(ctx context.Context, rawURL string, maxBytes int64, 
 
 	defer func() { _ = resp.Body.Close() }() // read-only body; a close error changes nothing
 
+	if !g.followRedirects && isRedirectStatus(resp.StatusCode) {
+		return nil, nil, &documentError{class: fetchClassRedirect, err: errRedirectRefused}
+	}
+
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil, &fetchStatusError{status: resp.StatusCode}
 	}
@@ -239,6 +255,17 @@ func (g *guardedClient) get(ctx context.Context, rawURL string, maxBytes int64, 
 	}
 
 	return body, resp.Header, nil
+}
+
+// isRedirectStatus reports the statuses an HTTP client follows.
+func isRedirectStatus(status int) bool {
+	switch status {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	default:
+		return false
+	}
 }
 
 // readJSONBody checks that resp carries one of mediaTypes and a body no larger

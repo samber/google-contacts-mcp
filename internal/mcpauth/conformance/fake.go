@@ -56,6 +56,8 @@ func (f *FakeUpstream) Finish(http.ResponseWriter, *http.Request, *mcpauth.Pendi
 type hostAnswer struct {
 	status int
 	body   []byte
+	// location is the redirect target of a 302 answer.
+	location string
 }
 
 // ClientHost is a TLS server that serves the documents a case edits: CIMD
@@ -163,6 +165,14 @@ func (h *ClientHost) SetStatus(path string, status int) {
 	h.answers[path] = hostAnswer{status: status}
 }
 
+// SetRedirect makes path answer 302 Found to target, until the next Set.
+func (h *ClientHost) SetRedirect(path, target string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.answers[path] = hostAnswer{status: http.StatusFound, location: target}
+}
+
 // Remove makes path answer 404.
 func (h *ClientHost) Remove(path string) {
 	h.mu.Lock()
@@ -188,6 +198,8 @@ func (h *ClientHost) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case !ok:
 		http.NotFound(w, r)
+	case a.location != "":
+		http.Redirect(w, r, a.location, a.status)
 	case a.status != http.StatusOK:
 		w.WriteHeader(a.status)
 	default:

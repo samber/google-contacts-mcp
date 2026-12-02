@@ -385,3 +385,33 @@ func TestGet_DialsEveryFetch(t *testing.T) {
 		})
 	}
 }
+
+func TestGet_RedirectRefusedWhenNotFollowing(t *testing.T) {
+	t.Parallel()
+
+	target := newTestHost(t, writeBody(mediaTypeJSON, `{}`))
+
+	for _, status := range []int{
+		http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect,
+	} {
+		th := newTestHost(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.srv.URL+"/doc", status)
+		})
+		g := th.guard(newMutableClock().now)
+		g.followRedirects = false
+
+		_, _, err := g.get(t.Context(), th.srv.URL+"/doc", testFetchMaxBytes, mediaTypeJSON)
+		if fetchErrorClass(err) != fetchClassRedirect || !refusedByOwner(err) {
+			t.Errorf("status %d: err = %v (class %q), want a refused redirect", status, err, fetchErrorClass(err))
+		}
+
+		if err != nil && strings.Contains(err.Error(), target.srv.URL) {
+			t.Errorf("status %d: error %q quotes the target", status, err)
+		}
+	}
+
+	if n := target.hits.Load(); n != 0 {
+		t.Fatalf("the redirect target saw %d requests, want 0", n)
+	}
+}

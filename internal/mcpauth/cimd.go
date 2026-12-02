@@ -44,7 +44,12 @@ type cimdFetcher struct {
 	now   func() time.Time
 }
 
+// newCIMDFetcher takes guard for its own use and turns its redirects off: a
+// document must come from its client_id URL itself, or an open redirector on
+// a trusted host would get another host's document shown under its name.
 func newCIMDFetcher(guard *guardedClient, now func() time.Time) *cimdFetcher {
+	guard.followRedirects = false
+
 	return &cimdFetcher{guard: guard, now: now}
 }
 

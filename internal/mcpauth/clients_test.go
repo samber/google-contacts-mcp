@@ -36,9 +36,12 @@ const (
 	documentStaleness = 7 * 24 * time.Hour
 	// testRedirect is the redirect URI every test document declares.
 	testRedirect = "http://127.0.0.1/callback"
-	// fieldAuthMethod and fieldJWKS are client document fields.
-	fieldAuthMethod = "token_endpoint_auth_method"
-	fieldJWKS       = "jwks"
+	// fieldAuthMethod, fieldJWKS, fieldClientID and fieldRedirectURIs are
+	// client document fields.
+	fieldAuthMethod   = "token_endpoint_auth_method"
+	fieldJWKS         = "jwks"
+	fieldClientID     = "client_id"
+	fieldRedirectURIs = "redirect_uris"
 )
 
 // openTestDB opens a migrated SQLite database private to the test.
@@ -93,8 +96,8 @@ type resolverEnv struct {
 }
 
 // newResolverEnv builds the server; loopback lets it reach the client host,
-// which it always trusts for TLS.
-func newResolverEnv(t *testing.T, loopback bool) *resolverEnv {
+// which it always trusts for TLS, as it trusts every host in alsoTrusted.
+func newResolverEnv(t *testing.T, loopback bool, alsoTrusted ...*conformance.ClientHost) *resolverEnv {
 	t.Helper()
 
 	env := &resolverEnv{
@@ -115,6 +118,11 @@ func newResolverEnv(t *testing.T, loopback bool) *resolverEnv {
 		Now:     env.clock.now,
 	}
 	env.host.Trust(&cfg)
+
+	for _, h := range alsoTrusted {
+		h.Trust(&cfg)
+	}
+
 	cfg.InsecureAllowLoopbackFetch = loopback
 
 	srv, err := mcpauth.New(cfg, env.store, conformance.NewFakeUpstream("u"))
@@ -133,7 +141,7 @@ func (env *resolverEnv) publish(t *testing.T, path string, doc map[string]any) s
 	t.Helper()
 
 	id := env.host.URL(path)
-	full := map[string]any{"client_id": id, "redirect_uris": []string{testRedirect}}
+	full := map[string]any{fieldClientID: id, fieldRedirectURIs: []string{testRedirect}}
 
 	maps.Copy(full, doc)
 
@@ -381,7 +389,7 @@ func TestCIMD_RefusedDocumentFailsClosedThenRecovers(t *testing.T) {
 	}
 
 	// The document turns invalid; the cached copy still answers until it expires.
-	env.publish(t, "/client.json", map[string]any{"redirect_uris": []string{}})
+	env.publish(t, "/client.json", map[string]any{fieldRedirectURIs: []string{}})
 	env.resolve(t, id)
 	env.clock.advance(documentTTL)
 
@@ -491,7 +499,7 @@ func TestLogging_RefusedDocumentNotLogged(t *testing.T) {
 	id := env.publish(t, "/client.json", nil)
 	env.resolve(t, id)
 
-	env.publish(t, "/client.json", map[string]any{"redirect_uris": []string{refusedMarker}})
+	env.publish(t, "/client.json", map[string]any{fieldRedirectURIs: []string{refusedMarker}})
 	env.clock.advance(documentTTL)
 	env.refused(t, id)
 
@@ -582,6 +590,48 @@ func TestClients_InvalidClientIDNotFetched(t *testing.T) {
 	for _, path := range append(paths, "/client.json", "/c.json") {
 		if n := env.host.Hits(path); n != 0 {
 			t.Fatalf("host saw %d requests at %s, want 0", n, path)
+		}
+	}
+}
+
+// TestCIMD_RedirectRefused pins that a document must come from its client_id
+// URL itself: an open redirector on a trusted host would otherwise get another
+// host's document shown under the trusted host's name.
+func TestCIMD_RedirectRefused(t *testing.T) {
+	t.Parallel()
+
+	other := conformance.NewFakeClientHost(t)
+	env := newResolverEnv(t, true, other)
+	id := env.publish(t, "/client.json", nil)
+	env.resolve(t, id)
+
+	// The other host serves a valid document claiming the same client_id.
+	evil, err := json.Marshal(map[string]any{fieldClientID: id, "client_name": "Impostor", fieldRedirectURIs: []string{testRedirect}})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	other.Set("/evil.json", evil)
+	env.host.SetRedirect("/client.json", other.URL("/evil.json"))
+	env.clock.advance(documentTTL)
+
+	env.refused(t, id)
+
+	if env.cached(t, id) {
+		t.Fatal("the cached document survived a redirect")
+	}
+
+	if n := env.metrics.Count(conformance.MetricDocumentRefused, "redirect"); n != 1 {
+		t.Fatalf("redirect counted %d times as a refused document, want 1", n)
+	}
+
+	if n := other.Hits("/evil.json"); n != 0 {
+		t.Fatalf("the redirect target was fetched %d times", n)
+	}
+
+	for _, r := range env.logs.Records() {
+		if r.Level >= slog.LevelInfo && (r.Contains(other.Server.URL) || r.Contains("evil.json")) {
+			t.Errorf("record %q at %v quotes the redirect target: %v", r.Message, r.Level, r.Attrs)
 		}
 	}
 }
