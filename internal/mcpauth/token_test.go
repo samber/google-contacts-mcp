@@ -366,6 +366,38 @@ func TestToken_RotatedSecretKeepsTokens(t *testing.T) {
 	pairOf(t, postAt(t, newOnly.URL, tokenPath, refreshForm(nextRefresh)))
 }
 
+// TestToken_UnparsableFormRefused checks that a body that does not parse as
+// a form answers 400 invalid_request, logged by class like any refused token
+// request, without quoting the body.
+func TestToken_UnparsableFormRefused(t *testing.T) {
+	t.Parallel()
+
+	const marker = "unparsable-form-marker-5e21"
+
+	env := newFlowEnv(t, finishAs("user-1"))
+
+	env.post(t, tokenPath, url.Values{}).wantError(t, http.StatusBadRequest, "invalid_request")
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, env.srv.URL+tokenPath,
+		strings.NewReader("grant_type=refresh_token&refresh_token="+marker+"&resource=%zz"))
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	doTokenRequest(t, req).wantError(t, http.StatusBadRequest, "invalid_request")
+
+	wantRecord(t, env.logs, slog.LevelInfo, func(r conformance.LogRecord) bool {
+		return strings.Contains(r.Message, "token request refused") && r.Attrs["error"] == "invalid_request"
+	})
+
+	for _, r := range env.logs.Records() {
+		if r.Level > slog.LevelDebug && r.Contains(marker) {
+			t.Errorf("record %q at %v quotes the body: %v", r.Message, r.Level, r.Attrs)
+		}
+	}
+}
+
 // TestToken_GrantKindReported checks that every issued grant reaches Metrics
 // with its grant type: a code exchange, then a refresh.
 func TestToken_GrantKindReported(t *testing.T) {

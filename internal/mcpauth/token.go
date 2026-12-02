@@ -23,12 +23,19 @@ const (
 	grantOther = "other"
 )
 
-// errNotForm refuses a token or revocation request body that is not form-encoded.
-var errNotForm = fosite.ErrInvalidRequest.WithHint("The request body must be application/x-www-form-urlencoded.")
+var (
+	// errNotForm refuses a token or revocation request body that is not form-encoded.
+	errNotForm = fosite.ErrInvalidRequest.WithHint("The request body must be application/x-www-form-urlencoded.")
+	// errBadForm refuses a token request body that does not parse as a form,
+	// or is larger than maxFormBody.
+	errBadForm = fosite.ErrInvalidRequest.WithHint("The request body is not a valid form.")
+)
 
-// serveToken serves POST /oauth/token. Client authentication
-// (authenticateClient) runs before any grant check, so a refused client
-// never learns whether its code or refresh token is valid.
+// serveToken serves POST /oauth/token. The resource check runs first, before
+// fosite: a request naming another resource spends no code and rotates no
+// refresh token. Client authentication (authenticateClient) then runs before
+// any grant check, so a refused client never learns whether its code or
+// refresh token is valid.
 func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	// fosite sets no-store on its own answers; this covers every path.
@@ -42,6 +49,17 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBody)
 
+	// fosite reads the form this parse fills; parsing is idempotent.
+	if err := r.ParseForm(); err != nil {
+		s.refuseToken(ctx, w, r, fallback, errBadForm.WithWrap(err))
+		return
+	}
+
+	if err := s.checkResource(r.PostForm); err != nil {
+		s.refuseToken(ctx, w, r, fallback, err)
+		return
+	}
+
 	ar, err := s.provider.NewAccessRequest(ctx, r, new(fosite.DefaultSession))
 	if err != nil {
 		var req fosite.AccessRequester = fallback
@@ -49,17 +67,14 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 			req = ar
 		}
 
-		s.logTokenError(ctx, r, req, err)
-		s.provider.WriteAccessError(ctx, w, req, err)
+		s.refuseToken(ctx, w, r, req, err)
 
 		return
 	}
 
 	resp, err := s.provider.NewAccessResponse(ctx, ar)
 	if err != nil {
-		s.logTokenError(ctx, r, ar, err)
-		s.provider.WriteAccessError(ctx, w, ar, err)
-
+		s.refuseToken(ctx, w, r, ar, err)
 		return
 	}
 
@@ -71,6 +86,12 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 	s.cfg.Metrics.Grant(grant)
 
 	s.provider.WriteAccessResponse(ctx, w, ar, resp)
+}
+
+// refuseToken logs and answers a refused token request.
+func (s *Server) refuseToken(ctx context.Context, w http.ResponseWriter, r *http.Request, ar fosite.AccessRequester, err error) {
+	s.logTokenError(ctx, r, ar, err)
+	s.provider.WriteAccessError(ctx, w, ar, err)
 }
 
 // logTokenError logs a refused token request by its error class only: the

@@ -97,6 +97,8 @@ func Run(t *testing.T, f Factory) {
 	t.Run("Refresh/ReuseAfterWindowRevokesFamily", func(t *testing.T) { caseRefreshReuseAfterWindowRevokesFamily(t, f) })
 	t.Run("Refresh/ConcurrentUseKeepsOnePair", func(t *testing.T) { caseRefreshConcurrentUseKeepsOnePair(t, f) })
 	t.Run("Refresh/LifetimeFromConfig", func(t *testing.T) { caseRefreshLifetimeFromConfig(t, f) })
+	t.Run("Token/CodeWrongResourceInvalidTarget", func(t *testing.T) { caseTokenCodeWrongResource(t, f) })
+	t.Run("Token/RefreshWrongResourceInvalidTarget", func(t *testing.T) { caseTokenRefreshWrongResource(t, f) })
 	t.Run("Revoke/AccessAndRefresh", func(t *testing.T) { caseRevokeAccessAndRefresh(t, f) })
 	t.Run("Revoke/AssertionChecked", func(t *testing.T) { caseRevokeAssertionChecked(t, f) })
 	t.Run("CIMD/RefusedDocumentFailsClosedThenRecovers", func(t *testing.T) {

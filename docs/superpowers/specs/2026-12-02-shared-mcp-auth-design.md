@@ -61,7 +61,7 @@ The yardstick is compatibility: any agent must be able to connect, from hosted a
 - PKCE S256 on every authorization code; exact redirect URI match apart from the loopback port.
 - Authorization requests: `state` at most 512 bytes, other parameters at most 4 KiB, repeated parameters refused (`resource` may repeat up to 4 times), all checked before anything is stored.
 - Redirect URIs whose host is not ASCII are refused.
-- A wrong `resource` answers `invalid_target`.
+- A wrong `resource` answers `invalid_target`, at the authorization endpoint and at the token endpoint (code exchange and refresh). A refused token request consumes no code and rotates no refresh token.
 - Client keys: RSA 2048 to 4096 bits, EC P-256 only, at most 20 keys; an empty `use` becomes `sig`, other uses are dropped, a set with no signature key is refused.
 - Client assertions: at most 8 KiB, `sub` equals `client_id`, `iat` and `nbf` not in the future, lifetime at most 1 hour (an expired or too long one answers `invalid_client`), each `jti` accepted once, stored as SHA-256 of `client_id` + NUL + `jti`. Checked before fosite.
 - A public client sending an assertion or a secret is refused.

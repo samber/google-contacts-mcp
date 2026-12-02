@@ -101,6 +101,16 @@ func wantGrantRefused(t *testing.T, r tokenReply) {
 	}
 }
 
+// wantInvalidTarget asserts a 400 invalid_target: the request named a
+// resource this server does not serve (RFC 8707).
+func wantInvalidTarget(t *testing.T, r tokenReply) {
+	t.Helper()
+
+	if r.status != http.StatusBadRequest || r.doc["error"] != errInvalidTarget {
+		t.Fatalf("answer = %d %s, want 400 %s", r.status, r.raw, errInvalidTarget)
+	}
+}
+
 // wantRevoked asserts the RFC 7009 success answer: 200, whether the token
 // existed or not.
 func wantRevoked(t *testing.T, r tokenReply) {
@@ -137,21 +147,46 @@ func (c tokenClient) authenticate(t *testing.T, form url.Values) url.Values {
 func (c tokenClient) signIn(t *testing.T) tokenPair {
 	t.Helper()
 
-	back := flowClient{srv: c.srv, id: c.id}.connect(t, authorizeParams(c.srv, c.id, dcrRedirect))
-
-	return wantTokenPair(t, postToken(t, c.srv, c.authenticate(t, url.Values{
-		fieldGrantType:    {grantAuthorization},
-		fieldCode:         {back.Get(fieldCode)},
-		fieldRedirectURI:  {dcrRedirect},
-		fieldCodeVerifier: {testCodeVerifier},
-	}), nil))
+	return wantTokenPair(t, c.redeem(t, c.authorizationCode(t)))
 }
 
-// refresh redeems refreshToken.
-func (c tokenClient) refresh(t *testing.T, refreshToken string) tokenReply {
+// authorizationCode runs an authorization flow back to dcrRedirect and
+// returns the code, not redeemed.
+func (c tokenClient) authorizationCode(t *testing.T) string {
 	t.Helper()
 
-	return postToken(t, c.srv, c.authenticate(t, refreshForm(refreshToken)), nil)
+	back := flowClient{srv: c.srv, id: c.id}.connect(t, authorizeParams(c.srv, c.id, dcrRedirect))
+
+	return back.Get(fieldCode)
+}
+
+// redeem exchanges code, sending resources as its RFC 8707 resource values.
+func (c tokenClient) redeem(t *testing.T, code string, resources ...string) tokenReply {
+	t.Helper()
+
+	form := url.Values{
+		fieldGrantType:    {grantAuthorization},
+		fieldCode:         {code},
+		fieldRedirectURI:  {dcrRedirect},
+		fieldCodeVerifier: {testCodeVerifier},
+	}
+	if len(resources) > 0 {
+		form[paramResource] = resources
+	}
+
+	return postToken(t, c.srv, c.authenticate(t, form), nil)
+}
+
+// refresh redeems refreshToken, sending resources as its RFC 8707 resource values.
+func (c tokenClient) refresh(t *testing.T, refreshToken string, resources ...string) tokenReply {
+	t.Helper()
+
+	form := refreshForm(refreshToken)
+	if len(resources) > 0 {
+		form[paramResource] = resources
+	}
+
+	return postToken(t, c.srv, c.authenticate(t, form), nil)
 }
 
 // revoke revokes token, with a token_type_hint unless hint is empty.
@@ -446,6 +481,38 @@ func caseRefreshLifetimeFromConfig(t *testing.T, f Factory) {
 
 	time.Sleep(refreshExpiryWait)
 	wantGrantRefused(t, c.refresh(t, second.refresh))
+}
+
+// caseTokenCodeWrongResource exchanges a code naming a resource this server
+// does not serve: 400 invalid_target, and the code is not spent, so it then
+// exchanges with the right resource.
+func caseTokenCodeWrongResource(t *testing.T, f Factory) {
+	t.Helper()
+
+	srv := newServer(t, f)
+	c := tokenClient{srv: srv, id: registerPublicClient(t, srv)}
+	code := c.authorizationCode(t)
+
+	wantInvalidTarget(t, c.redeem(t, code, srv.URL+"/other"))
+	wantMCPAccepted(t, srv, wantTokenPair(t, c.redeem(t, code, srv.URL+resourcePath)).access)
+}
+
+// caseTokenRefreshWrongResource refreshes naming a resource this server does
+// not serve: 400 invalid_target, and nothing rotates, so the pair keeps
+// working and the same refresh token then refreshes normally.
+func caseTokenRefreshWrongResource(t *testing.T, f Factory) {
+	t.Helper()
+
+	srv := newServer(t, f)
+	c := tokenClient{srv: srv, id: registerPublicClient(t, srv)}
+	pair := c.signIn(t)
+
+	wantInvalidTarget(t, c.refresh(t, pair.refresh, srv.URL+"/other"))
+	wantMCPAccepted(t, srv, pair.access)
+
+	next := wantTokenPair(t, c.refresh(t, pair.refresh))
+	wantMCPAccepted(t, srv, next.access)
+	wantMCPRefused(t, srv, pair.access)
 }
 
 // caseRevokeAccessAndRefresh revokes a grant (RFC 7009) by either of its
