@@ -142,7 +142,12 @@ func newGuardedClient(opts guardOptions, now func() time.Time) *guardedClient {
 		Timeout: fetchTimeout,
 		Transport: &http.Transport{
 			// No proxy: a proxy would dial on our behalf and bypass the guard.
-			Proxy:                  nil,
+			Proxy: nil,
+			// Fetches are rare by design. A pooled connection would skip
+			// dialControl on its next use (a host turned private stays
+			// reachable), and anyone naming many hosts or ports would pin
+			// one idle connection each.
+			DisableKeepAlives:      true,
 			DialContext:            dialer.DialContext,
 			ForceAttemptHTTP2:      true,
 			TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: opts.rootCAs},

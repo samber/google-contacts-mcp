@@ -5,9 +5,11 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -343,5 +345,43 @@ func TestCacheTTL(t *testing.T) {
 
 	if got := cacheTTL("", 10*time.Minute); got != 10*time.Minute {
 		t.Errorf("fallback above the cap: got %v, want the cap", got)
+	}
+}
+
+// TestGet_DialsEveryFetch pins that no connection is reused: the address rule
+// runs on every fetch, and no idle connection stays open per named host.
+func TestGet_DialsEveryFetch(t *testing.T) {
+	t.Parallel()
+
+	for _, h2 := range []bool{false, true} {
+		t.Run("http2="+strconv.FormatBool(h2), func(t *testing.T) {
+			t.Parallel()
+
+			var conns atomic.Int64
+
+			srv := httptest.NewUnstartedServer(writeBody(mediaTypeJSON, `{}`))
+			srv.EnableHTTP2 = h2
+			srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+				if s == http.StateNew {
+					conns.Add(1)
+				}
+			}
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+
+			pool := x509.NewCertPool()
+			pool.AddCert(srv.Certificate())
+			g := newGuardedClient(guardOptions{allowLoopback: true, rootCAs: pool}, newMutableClock().now)
+
+			for i := range 2 {
+				if _, _, err := g.get(t.Context(), srv.URL+"/doc", testFetchMaxBytes, mediaTypeJSON); err != nil {
+					t.Fatalf("fetch %d: %v", i, err)
+				}
+			}
+
+			if n := conns.Load(); n != 2 {
+				t.Fatalf("two fetches opened %d connections, want 2", n)
+			}
+		})
 	}
 }
