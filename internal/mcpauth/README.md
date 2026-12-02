@@ -7,7 +7,7 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](https://gi
 ## The standard
 
 - Clients: CIMD (`https` client id URL) or DCR (`POST /oauth/register`, opt-in); public (`none`) or `private_key_jwt`.
-- PKCE S256 on every code; exact redirect URI match apart from the host's case and the loopback port.
+- PKCE S256 on every code; exact redirect URI match apart from the host's case and the loopback port. A code works once: a second exchange answers `invalid_grant` and revokes the tokens the first one issued.
 - Redirect URIs (DCR, CIMD documents, authorization requests): `https`; `http` on a loopback host; private-use schemes with or without a dot, except `javascript`, `data`, `file`, `vbscript`, `blob`, `about`, `ms-msdt` and `search-ms`; no userinfo, fragment or non-ASCII host.
 - Errors before the redirect URI is verified show a page and never redirect (RFC 9700 4.11.2); after it, they redirect with `error`, `state` and `iss` (RFC 9207).
 - Authorization requests: `state` at most 512 bytes, other parameters at most 4 KiB, no repeats (`resource` up to 4), checked before anything is stored.

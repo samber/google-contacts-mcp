@@ -58,7 +58,7 @@ The yardstick is compatibility: any agent must be able to connect, from hosted a
 
 ### Security floor (strict)
 
-- PKCE S256 on every authorization code; exact redirect URI match apart from the loopback port.
+- PKCE S256 on every authorization code; exact redirect URI match apart from the loopback port. A code is exchanged once: a second exchange answers `invalid_grant` and revokes the tokens the first one issued (RFC 6749 §4.1.2).
 - Authorization requests: `state` at most 512 bytes, other parameters at most 4 KiB, repeated parameters refused (`resource` may repeat up to 4 times), all checked before anything is stored.
 - Redirect URIs whose host is not ASCII are refused.
 - A wrong `resource` answers `invalid_target`, at the authorization endpoint and at the token endpoint (code exchange and refresh). A refused token request consumes no code and rotates no refresh token.

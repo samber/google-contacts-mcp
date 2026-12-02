@@ -515,6 +515,24 @@ func caseTokenRefreshWrongResource(t *testing.T, f Factory) {
 	wantMCPRefused(t, srv, pair.access)
 }
 
+// caseTokenCodeReplayRevokesGrant exchanges a code twice (RFC 6749 4.1.2):
+// the second exchange answers 400 invalid_grant, and the tokens the first
+// one issued are revoked, so a stolen code cannot keep a grant alive.
+func caseTokenCodeReplayRevokesGrant(t *testing.T, f Factory) {
+	t.Helper()
+
+	srv := newServer(t, f)
+	c := tokenClient{srv: srv, id: registerPublicClient(t, srv)}
+	code := c.authorizationCode(t)
+
+	first := wantTokenPair(t, c.redeem(t, code))
+	wantMCPAccepted(t, srv, first.access)
+
+	wantGrantRefused(t, c.redeem(t, code))
+	wantMCPRefused(t, srv, first.access)
+	wantGrantRefused(t, c.refresh(t, first.refresh))
+}
+
 // caseRevokeAccessAndRefresh revokes a grant (RFC 7009) by either of its
 // tokens, with or without a hint: both tokens stop working. An unknown token
 // answers 200; nobody revokes another client's tokens, nor without naming a
