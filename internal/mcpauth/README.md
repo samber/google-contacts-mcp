@@ -68,6 +68,7 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](https://gi
 - Run `Migrate` (or the files of `Migrations`) before the app's own migrations.
 - Call `Store.DeleteUserRows` inside the app's user-deletion transaction.
 - Run `Store.DeleteExpired` hourly and `Store.PurgeUnusedClients` daily.
+- For a dashboard: `Store.UserClients` lists the clients holding a user's live access or refresh tokens (safe display name, `""` once the client row is gone; first and last token creation); `Store.RevokeUserClient` deletes that user's tokens of one client, idempotently, and keeps the client row.
 - Never hold an app transaction across a call into the package: both share the one-connection pool, so it deadlocks. `DeleteUserRows` takes the caller's transaction by design.
 - `Pending` app data (`Pending.SetAppData`) is stored unencrypted in `auth_pending`. Never park a long-lived secret in it: no upstream token, client secret or key.
 - One exception: values made for this one sign-in toward the upstream, such as the PKCE verifier and the OpenID Connect nonce sent to it. The sign-in uses them for 10 minutes at most: the callback, or `Server.Resume` after an app step, deletes the row, and `Store.DeleteExpired` removes an abandoned one. A PKCE verifier is useless without the authorization code, which the upstream sends only to the user's browser.
