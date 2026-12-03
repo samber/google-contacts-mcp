@@ -12,6 +12,7 @@ const {
   OPERATOR_LINKEDIN = '',
   LEGAL_UPDATED = '',
   TOOLS = [],
+  FAQ = [],
   STORED = [],
   NEVER_STORED = [],
 } = await import('../src/data/site.ts');
@@ -123,6 +124,8 @@ function checkPage({ file, path }) {
   for (const host of externalHosts(html)) {
     if (!ALLOWED_HOSTS.has(host)) fail(`${file}: reference to disallowed host ${host}`);
   }
+
+  if (!/<link\s+rel="alternate"\s+type="text\/plain"\s+href="\/llms-full\.txt"/.test(html)) fail(`${file}: no alternate link to /llms-full.txt`);
 }
 
 PAGES.forEach(checkPage);
@@ -309,8 +312,17 @@ if (!existsSync(`${DIST}llms.txt`)) {
   fail('llms.txt is missing');
 } else {
   const llms = read('llms.txt');
-  for (const link of [`${SITE_URL}/privacy`, `${SITE_URL}/terms`, REPO_URL]) {
+  for (const link of [`${SITE_URL}/privacy`, `${SITE_URL}/terms`, REPO_URL, `${SITE_URL}/llms-full.txt`]) {
     if (!llms.includes(link)) fail(`llms.txt does not link ${link}`);
+  }
+}
+if (!existsSync(`${DIST}llms-full.txt`)) {
+  fail('llms-full.txt is missing');
+} else {
+  // Every fact of the public pages: the connector URL, the legal pages, every tool and every FAQ question.
+  const full = read('llms-full.txt');
+  for (const needed of [MCP_URL, `${SITE_URL}/privacy`, `${SITE_URL}/terms`, ...TOOLS.map(({ name }) => name), ...FAQ.map(({ question }) => question)]) {
+    if (!full.includes(needed)) fail(`llms-full.txt does not mention ${needed}`);
   }
 }
 // IndexNow: search engines fetch the key file at the site root and compare it with the key a ping carries.
