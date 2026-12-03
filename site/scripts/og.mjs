@@ -1,10 +1,12 @@
-// Renders public/og.png (1200x630), the social preview image, from an inline SVG.
+// Renders public/og.png (1200x630), the social preview image, from an inline SVG holding public/favicon.svg.
 // Run by hand when the design changes: `node scripts/og.mjs`, then commit the PNG.
 // It is not part of the build. Fonts are system fonts: librsvg cannot load the web fonts.
 // Colours are the light palette of src/styles/tokens.css.
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 
+const MARK_SVG = fileURLToPath(new URL('../public/favicon.svg', import.meta.url));
 const OUT = fileURLToPath(new URL('../public/og.png', import.meta.url));
 
 const WIDTH = 1200;
@@ -28,6 +30,16 @@ const FIELDS = [
   { label: 'E-mail', value: 'camille@halvard.example', mono: true },
 ];
 
+// The mark is drawn on a 32-unit grid; 1.375x gives a 44 px mark beside the wordmark.
+const MARK_SCALE = 1.375;
+const MARK_X = 72;
+const MARK_Y = 72;
+
+// Inner markup of favicon.svg, so the preview always shows the shipped mark.
+const mark = readFileSync(MARK_SVG, 'utf8')
+  .replace(/^\s*<svg[^>]*>/, '')
+  .replace(/<\/svg>\s*$/, '');
+
 // Contact panel geometry.
 const PANEL_X = 680;
 const PANEL_W = 448;
@@ -46,13 +58,7 @@ const rows = FIELDS.map(({ label, value, changed, mono }, index) => {
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">
   <rect width="${WIDTH}" height="${HEIGHT}" fill="${DESK}"/>
 
-  <!-- public/favicon.svg (32x32 viewBox), scaled to 44px. -->
-  <g transform="translate(72 72) scale(1.375)">
-    <rect x="3" y="6" width="26" height="20" rx="2" fill="#ffffff" stroke="#b4cbe3" stroke-width="1.5"/>
-    <rect x="3" y="11" width="26" height="2" fill="#d33f49"/>
-    <rect x="7" y="17" width="14" height="1.6" fill="#b4cbe3"/>
-    <rect x="7" y="21" width="10" height="1.6" fill="#b4cbe3"/>
-  </g>
+  <g transform="translate(${MARK_X} ${MARK_Y}) scale(${MARK_SCALE})">${mark}</g>
   <text x="132" y="103" font-family="${SANS}" font-size="26" font-weight="700" fill="${INK}">Google Contacts MCP</text>
 
   <g fill="${INK}" font-family="${SANS}" font-weight="800" letter-spacing="-1.5">

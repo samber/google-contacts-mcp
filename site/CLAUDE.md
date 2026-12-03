@@ -31,7 +31,7 @@ npm run check    # astro check (types)
 npm test         # unit tests of the page scripts
 npm run build    # static build into dist/
 npm run verify   # contrast of the tokens + the dist gate (run after build)
-node scripts/og.mjs  # regenerate public/og.png by hand when the design changes
+node scripts/og.mjs  # regenerate public/og.png by hand when the design changes; it reads the logo from public/favicon.svg
 ```
 
 ## Gates
