@@ -252,3 +252,69 @@ func TestOpen_RejectsUnknownAuthMigration(t *testing.T) {
 		t.Fatalf("err = %v, want ErrUnknownMigration naming %s", err, newerMigration)
 	}
 }
+
+// TestOpen_UnknownMigrationRefusedBeforeAnyMigration: a database at the last
+// migration before the switch that records an unknown mcpauth/ version is
+// refused before mcpauth.Migrate runs, so the refused file gains no auth_
+// table and no mcpauth/ version.
+func TestOpen_UnknownMigrationRefusedBeforeAnyMigration(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// authVersionPrefix starts every version mcpauth.Migrate records.
+		authVersionPrefix   = "mcpauth/"
+		futureAuthMigration = authVersionPrefix + "999_future.sql"
+	)
+
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	openLegacyDB(t, path)
+
+	raw, err := sql.Open(driverName, path+dsnPragmas)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if err := raw.Close(); err != nil {
+			t.Errorf("close raw: %v", err)
+		}
+	})
+
+	if _, err := raw.ExecContext(ctx,
+		`INSERT INTO schema_migrations (version, applied_at) VALUES (?, 1)`, futureAuthMigration); err != nil {
+		t.Fatalf("record migration: %v", err)
+	}
+
+	if _, err := Open(ctx, path, mustKeyring(t, testKeyA)); !errors.Is(err, ErrUnknownMigration) {
+		t.Fatalf("err = %v, want ErrUnknownMigration", err)
+	}
+
+	var authTables int
+	if err := raw.QueryRowContext(ctx,
+		`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'auth\_%' ESCAPE '\'`).Scan(&authTables); err != nil {
+		t.Fatalf("count auth tables: %v", err)
+	}
+
+	if authTables != 0 {
+		t.Errorf("refused database holds %d auth_ tables, want 0", authTables)
+	}
+
+	// appliedVersions reads only the store's db, here the raw connection.
+	applied, err := (&Store{db: raw}).appliedVersions(ctx)
+	if err != nil {
+		t.Fatalf("appliedVersions: %v", err)
+	}
+
+	var authVersions []string
+
+	for _, v := range applied {
+		if strings.HasPrefix(v, authVersionPrefix) {
+			authVersions = append(authVersions, v)
+		}
+	}
+
+	if !slices.Equal(authVersions, []string{futureAuthMigration}) {
+		t.Errorf("mcpauth/ versions = %v, want only %s", authVersions, futureAuthMigration)
+	}
+}
