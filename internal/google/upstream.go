@@ -43,6 +43,9 @@ const (
 	defaultHTTPTimeout = 30 * time.Second
 	// revokeTokenParam is the form field carrying the token to revoke.
 	revokeTokenParam = "token"
+	// paramNonce is the OpenID Connect authorization parameter Google copies
+	// into the ID token.
+	paramNonce = "nonce"
 	// formContentType is the body type the revoke endpoint expects.
 	formContentType = "application/x-www-form-urlencoded"
 	// tokenTypeBearer is the only token type Google issues.
@@ -133,10 +136,12 @@ func NewUpstream(cfg UpstreamConfig, st *store.Store, httpClient *http.Client) *
 }
 
 // AuthCodeURL returns the Google consent URL. prompt=consent with offline
-// access makes Google return a refresh token on every consent.
-func (u *Upstream) AuthCodeURL(state, codeVerifier string) string {
+// access makes Google return a refresh token on every consent. Google copies
+// nonce into the ID token, which ties that token to this sign-in.
+func (u *Upstream) AuthCodeURL(state, codeVerifier, nonce string) string {
 	return u.oauth.AuthCodeURL(state,
-		oauth2.AccessTypeOffline, oauth2.ApprovalForce, oauth2.S256ChallengeOption(codeVerifier))
+		oauth2.AccessTypeOffline, oauth2.ApprovalForce, oauth2.S256ChallengeOption(codeVerifier),
+		oauth2.SetAuthURLParam(paramNonce, nonce))
 }
 
 // Exchange trades an authorization code for Google tokens.

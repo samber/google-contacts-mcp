@@ -347,7 +347,7 @@ func TestLoad_Required(t *testing.T) {
 	}
 }
 
-func TestLoad_BaseURLMustBeHTTPS(t *testing.T) {
+func TestLoad_BaseURLMustBeHTTPSOrigin(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]bool{
@@ -357,7 +357,11 @@ func TestLoad_BaseURLMustBeHTTPS(t *testing.T) {
 		"https://":                  false,
 		"not a url":                 false,
 		"https://example.com":       true,
-		"https://example.com/mcp/":  true,
+		"https://example.com/":      true,
+		"https://example.com/mcp/":  false,
+		"https://example.com?x=1":   false,
+		"https://example.com#x":     false,
+		"https://u@example.com":     false,
 		"http://localhost":          true,
 		"http://localhost:8080":     true,
 		"http://127.0.0.1":          true,

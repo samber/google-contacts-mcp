@@ -578,7 +578,11 @@ func (f *fakeToucher) TouchUser(_ context.Context, id string) error {
 	return nil
 }
 
-// fakeVerifier accepts testToken only, with the uid Extra key oauth.UserID reads.
+// mcpauthUserIDKey is the TokenInfo.Extra key mcpauth's verifier writes and
+// mcpauth.UserID reads; the package does not export it.
+const mcpauthUserIDKey = "mcpauth.user_id"
+
+// fakeVerifier accepts testToken only, with the user id where mcpauth.UserID reads it.
 func fakeVerifier(_ context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
 	if token != testToken {
 		return nil, fmt.Errorf("%w: unknown token", auth.ErrInvalidToken)
@@ -588,7 +592,7 @@ func fakeVerifier(_ context.Context, token string, _ *http.Request) (*auth.Token
 		Scopes:     []string{"contacts"},
 		Expiration: time.Now().Add(time.Hour),
 		UserID:     testUserID,
-		Extra:      map[string]any{"uid": testUserID},
+		Extra:      map[string]any{mcpauthUserIDKey: testUserID},
 	}, nil
 }
 

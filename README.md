@@ -43,7 +43,7 @@ The connector URL is `https://mcp.google-contacts-mcp.samber.dev/mcp` (or your o
 **Claude** (claude.ai, Desktop, mobile):
 
 1. Open **Settings > Connectors**, choose **Add custom connector**, paste the URL. Leave the OAuth client id and secret empty.
-2. Click **Connect**, then approve on the consent page and allow access to your contacts. Keep the contacts box ticked: the server refuses the connection without it.
+2. Click **Connect**, then approve on the consent page and allow access to your contacts. Keep the contacts box ticked: the server refuses the connection without it, and its refusal page has no retry link: start again from your assistant.
 3. Enable the connector in a conversation: "Find Ada Lovelace in my contacts".
 
 On Team and Enterprise plans, an owner may have to add the connector first.
@@ -54,6 +54,8 @@ On Team and Enterprise plans, an owner may have to add the connector first.
 2. Choose **Create app**, paste the URL, select OAuth, save, then sign in as above.
 
 Available plans change often: check OpenAI's documentation before you start.
+
+**One reconnect after v1.0.0.** The first release after v1.0.0 changes how the server signs you in, and signs every assistant out once. When your assistant asks, connect again: approve the consent page, then Google's. The connector stays as it is: nothing to remove or re-add.
 
 ### 2. Scheduled sync from e-mail signatures
 
