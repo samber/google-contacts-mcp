@@ -27,7 +27,7 @@ func TestAuthCodeURL(t *testing.T) {
 
 	env := newTestEnv(t)
 	verifier := oauth2.GenerateVerifier()
-	raw := env.up.AuthCodeURL("state-1", verifier)
+	raw := env.up.AuthCodeURL("state-1", verifier, "nonce-1")
 
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -45,6 +45,7 @@ func TestAuthCodeURL(t *testing.T) {
 		"prompt":                "consent",
 		"code_challenge_method": "S256",
 		"code_challenge":        base64.RawURLEncoding.EncodeToString(sum[:]),
+		"nonce":                 "nonce-1",
 	}
 
 	q := u.Query()

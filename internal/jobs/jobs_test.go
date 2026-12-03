@@ -13,6 +13,7 @@ import (
 
 	"github.com/samber/google-contacts-mcp/internal/crypto"
 	"github.com/samber/google-contacts-mcp/internal/google"
+	"github.com/samber/google-contacts-mcp/internal/mcpauth"
 	"github.com/samber/google-contacts-mcp/internal/store"
 )
 
@@ -59,8 +60,9 @@ func (f *fakeRevoke) revoked() []string {
 }
 
 type fixture struct {
-	st *store.Store
-	up *google.Upstream
+	st   *store.Store
+	auth *mcpauth.Store
+	up   *google.Upstream
 	// withToken has a stored Google grant, withoutToken has none.
 	withToken, withoutToken store.User
 }
@@ -100,15 +102,16 @@ func newFixture(t *testing.T, rv *fakeRevoke) *fixture {
 		t.Fatalf("UpsertUser: %v", err)
 	}
 
-	if err := st.SaveClient(ctx, &store.OAuthClient{
-		ID: "client-1", Kind: store.ClientKindDCR, Name: "Old", RedirectURIs: []string{"https://app.example.com/cb"},
+	auth := st.AuthStore(nil)
+	if err := auth.SaveClient(ctx, &mcpauth.Client{
+		ID: "client-1", Source: mcpauth.ClientSourceDCR, Name: "Old", RedirectURIs: []string{"https://app.example.com/cb"},
 	}); err != nil {
 		t.Fatalf("SaveClient: %v", err)
 	}
 
 	up := google.NewUpstream(google.UpstreamConfig{RevokeURL: rv.srv.URL}, st, rv.srv.Client())
 
-	return &fixture{st: st, up: up, withToken: a, withoutToken: b}
+	return &fixture{st: st, auth: auth, up: up, withToken: a, withoutToken: b}
 }
 
 // inactiveClock is past the purge window for users and clients created now.
@@ -128,7 +131,7 @@ func startRun(t *testing.T, f *fixture, now func() time.Time) (stop func()) {
 	go func() {
 		defer close(done)
 
-		Run(ctx, f.st, f.up, now)
+		Run(ctx, f.st, f.auth, f.up, now)
 	}()
 
 	return func() {
@@ -176,15 +179,15 @@ func waitDeleted(t *testing.T, st *store.Store, users ...store.User) {
 
 // waitClientDeleted polls until the client is gone. purge deletes clients
 // after users, so users being gone does not mean the client pass ran.
-func waitClientDeleted(t *testing.T, st *store.Store, clientID string) {
+func waitClientDeleted(t *testing.T, auth *mcpauth.Store, clientID string) {
 	t.Helper()
 
 	deadline := time.Now().Add(waitTimeout)
 
 	for {
-		_, err := st.ClientByID(context.Background(), clientID)
+		_, err := auth.ClientByID(context.Background(), clientID)
 		switch {
-		case errors.Is(err, store.ErrNotFound):
+		case errors.Is(err, mcpauth.ErrNotFound):
 			return
 		case err != nil:
 			t.Fatalf("ClientByID: %v", err)
@@ -203,7 +206,7 @@ func TestJobs_PurgesInactiveAndRevokes(t *testing.T) {
 	f := newFixture(t, rv)
 	stop := startRun(t, f, inactiveClock())
 	waitDeleted(t, f.st, f.withToken, f.withoutToken)
-	waitClientDeleted(t, f.st, "client-1")
+	waitClientDeleted(t, f.auth, "client-1")
 	stop()
 
 	if got := rv.revoked(); !slices.Equal(got, []string{"refresh-a"}) {
@@ -250,7 +253,7 @@ func TestJobs_ActiveUsersKept(t *testing.T) {
 		t.Errorf("revoked = %q, want none", got)
 	}
 
-	if _, err := f.st.ClientByID(context.Background(), "client-1"); err != nil {
+	if _, err := f.auth.ClientByID(context.Background(), "client-1"); err != nil {
 		t.Errorf("recent client purged: %v", err)
 	}
 }
@@ -288,5 +291,37 @@ func TestPurgeUser_ReconnectedMeanwhileKept(t *testing.T) {
 	tok, err := f.st.GoogleToken(context.Background(), f.withToken.ID)
 	if err != nil || tok.RefreshToken != "refresh-a" {
 		t.Errorf("GoogleToken = %+v, %v; want the grant kept", tok, err)
+	}
+}
+
+// TestCleanup_DeletesExpiredAuthRows: the hourly pass removes the
+// authorization server's sign-ins in progress once they expire.
+func TestCleanup_DeletesExpiredAuthRows(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := newFixture(t, newFakeRevoke(t, http.StatusOK))
+
+	if err := f.auth.SavePending(ctx, "pending-1", mcpauth.PendingRecord{Kind: mcpauth.KindMCP, Data: []byte("{}")},
+		time.Minute); err != nil {
+		t.Fatalf("SavePending: %v", err)
+	}
+
+	cleanup(ctx, f.auth, time.Now)
+
+	if _, err := f.auth.TakePending(ctx, "pending-1"); err != nil {
+		t.Fatalf("live sign-in deleted: %v", err)
+	}
+
+	if err := f.auth.SavePending(ctx, "pending-2", mcpauth.PendingRecord{Kind: mcpauth.KindMCP, Data: []byte("{}")},
+		time.Minute); err != nil {
+		t.Fatalf("SavePending: %v", err)
+	}
+
+	later := func() time.Time { return time.Now().Add(time.Hour) }
+	cleanup(ctx, f.auth, later)
+
+	if n, err := f.auth.DeleteExpired(ctx, later()); err != nil || n != 0 {
+		t.Errorf("rows left after cleanup = %d, err %v; want 0", n, err)
 	}
 }

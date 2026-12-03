@@ -110,7 +110,7 @@ func TestHandlerPanicReturnsInternalError(t *testing.T) {
 
 	checkPanicLogs(t, buf)
 
-	if got := metricValue(t, reg, "gcmcp_tool_calls_total", map[string]string{keyTool: toolCreateContactGroup, keyStatus: statusError}); got != panicCalls {
+	if got := metricValue(t, reg, "google_contacts_mcp_tool_calls_total", map[string]string{keyTool: toolCreateContactGroup, keyStatus: statusError}); got != panicCalls {
 		t.Errorf("tool_calls{error} = %v, want %d", got, panicCalls)
 	}
 }

@@ -18,7 +18,7 @@ import (
 
 	"github.com/samber/google-contacts-mcp/internal/contacts"
 	"github.com/samber/google-contacts-mcp/internal/limits"
-	"github.com/samber/google-contacts-mcp/internal/oauth"
+	"github.com/samber/google-contacts-mcp/internal/mcpauth"
 	"github.com/samber/google-contacts-mcp/internal/obs"
 )
 
@@ -112,10 +112,11 @@ type Deps struct {
 	People  PeopleFactory
 	Store   UserToucher
 	Limiter *limits.Limiter
-	// Verifier checks bearer tokens; (*oauth.Server).Verifier() in production.
+	// Verifier checks bearer tokens; (*mcpauth.Server).Verifier() in
+	// production, whose user id mcpauth.UserID reads in each call.
 	Verifier auth.TokenVerifier
 	// ResourceMetadataURL goes into the WWW-Authenticate header of 401
-	// answers; (*oauth.Server).ResourceMetadataURL() in production.
+	// answers; (*mcpauth.Server).ResourceMetadataURL() in production.
 	ResourceMetadataURL string
 	// Version is the server version advertised to clients.
 	Version string
@@ -156,8 +157,9 @@ func NewServer(deps Deps) *mcp.Server {
 	return srv
 }
 
-// NewHandler returns the POST /mcp handler: bearer check, then a stateless
-// Streamable HTTP handler sharing one server across requests.
+// NewHandler returns the /mcp handler: bearer check, then a stateless
+// Streamable HTTP handler sharing one server across requests, which serves
+// POST only.
 func NewHandler(deps Deps) http.Handler {
 	srv := NewServer(deps)
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
@@ -192,7 +194,7 @@ func handle[In, Out any](deps Deps, write bool, fn toolFunc[In, Out]) mcp.ToolHa
 
 		start := time.Now()
 		ctx, googleStatus := obs.WithCallRecorder(ctx)
-		userID, _ := oauth.UserID(ctx)
+		userID, _ := mcpauth.UserID(ctx)
 		res, out, err = runTool(ctx, deps, userID, write, fn, in)
 		deps.finishCall(ctx, callRecord{
 			tool:         toolName(req),

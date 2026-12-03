@@ -1,7 +1,8 @@
-// Package jobs runs the background cleanup of spec §10: hourly removal of
-// expired OAuth rows and pending authorizations, and a daily purge of
-// inactive users (Google grant revoked first) and unused clients. It also
-// flushes the batched last_seen_at updates every minute.
+// Package jobs runs the background cleanup of spec §10: hourly removal of the
+// authorization server's expired rows (tokens, sign-ins in progress, client
+// assertion ids), and a daily purge of inactive users (Google grant revoked
+// first) and unused clients. It also flushes the batched last_seen_at updates
+// every minute.
 package jobs
 
 import (
@@ -36,15 +37,22 @@ type Revoker interface {
 	Revoke(ctx context.Context, token string) error
 }
 
+// AuthRows is the cleanup of the shared authorization server's tables;
+// *mcpauth.Store implements it.
+type AuthRows interface {
+	DeleteExpired(ctx context.Context, now time.Time) (int, error)
+	PurgeUnusedClients(ctx context.Context, usedBefore, neverUsedBefore time.Time) (int, error)
+}
+
 // Run performs the cleanup and the purge once, then every job on its
 // interval, until ctx is done. The first pass runs at start so frequent
 // restarts never skip the daily purge. The last_seen_at flush has no first
 // pass: nothing is pending at start. It shares this goroutine with the purge,
 // so a flush and a purge never overlap. now is the clock; time.Now in
 // production.
-func Run(ctx context.Context, st *store.Store, rv Revoker, now func() time.Time) {
-	cleanup(ctx, st, now)
-	purge(ctx, st, rv, now)
+func Run(ctx context.Context, st *store.Store, auth AuthRows, rv Revoker, now func() time.Time) {
+	cleanup(ctx, auth, now)
+	purge(ctx, st, auth, rv, now)
 
 	flush := time.NewTicker(touchFlushInterval)
 	defer flush.Stop()
@@ -62,9 +70,9 @@ func Run(ctx context.Context, st *store.Store, rv Revoker, now func() time.Time)
 		case <-flush.C:
 			flushTouches(ctx, st)
 		case <-hourly.C:
-			cleanup(ctx, st, now)
+			cleanup(ctx, auth, now)
 		case <-daily.C:
-			purge(ctx, st, rv, now)
+			purge(ctx, st, auth, rv, now)
 		}
 	}
 }
@@ -77,9 +85,10 @@ func flushTouches(ctx context.Context, st *store.Store) {
 	}
 }
 
-// cleanup deletes expired fosite rows and pending authorizations.
-func cleanup(ctx context.Context, st *store.Store, now func() time.Time) {
-	n, err := st.DeleteExpired(ctx, now())
+// cleanup deletes the authorization server's expired tokens, sign-ins in
+// progress and client assertion ids.
+func cleanup(ctx context.Context, auth AuthRows, now func() time.Time) {
+	n, err := auth.DeleteExpired(ctx, now())
 	if err != nil {
 		logError(ctx, "jobs: delete expired rows", err)
 		return
@@ -89,7 +98,7 @@ func cleanup(ctx context.Context, st *store.Store, now func() time.Time) {
 }
 
 // purge deletes users and clients unused for inactivityWindow.
-func purge(ctx context.Context, st *store.Store, rv Revoker, now func() time.Time) {
+func purge(ctx context.Context, st *store.Store, auth AuthRows, rv Revoker, now func() time.Time) {
 	cutoff := now().Add(-inactivityWindow)
 
 	users, err := st.InactiveUsers(ctx, cutoff)
@@ -105,7 +114,7 @@ func purge(ctx context.Context, st *store.Store, rv Revoker, now func() time.Tim
 		purgeUser(ctx, st, rv, u.ID, cutoff)
 	}
 
-	n, err := st.PurgeUnusedClients(ctx, cutoff, now().Add(-neverUsedClientWindow))
+	n, err := auth.PurgeUnusedClients(ctx, cutoff, now().Add(-neverUsedClientWindow))
 	if err != nil {
 		logError(ctx, "jobs: purge unused clients", err)
 		return

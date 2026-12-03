@@ -10,15 +10,14 @@ import (
 	"net/http"
 
 	"github.com/samber/google-contacts-mcp/internal/config"
-	"github.com/samber/google-contacts-mcp/internal/oauth"
 )
 
 const (
-	// pathMCP is the MCP Streamable HTTP endpoint (spec §5.1).
+	// pathMCP is the MCP Streamable HTTP endpoint (spec §5.1). Every method
+	// reaches its handler, so the bearer check answers any unauthenticated
+	// request with the RFC 9728 challenge; the stateless handler then serves
+	// POST only and answers 405 to the rest.
 	pathMCP = "/mcp"
-	// patternMCP accepts POST only: the server runs in stateless mode, so
-	// there is no GET stream or DELETE session to serve.
-	patternMCP = "POST " + pathMCP
 	// patternHome matches "/" exactly; "{$}" keeps it from catching every
 	// unknown path, which must fall through to the mux's 404.
 	patternHome = "GET /{$}"
@@ -31,14 +30,20 @@ const (
 	authHeaderChallenge = `Basic realm="metrics"`
 )
 
+// AuthServer mounts the authorization server's endpoints; *mcpauth.Server
+// implements it.
+type AuthServer interface {
+	Mount(mux *http.ServeMux)
+}
+
 // New returns the main listener's handler. GET / redirects to cfg.SiteURL when
 // set; otherwise it is an ordinary 404. metricsHandler is served on
 // cfg.MetricsPath behind Basic auth only when metrics are enabled without a
 // separate listener; otherwise that path is an ordinary 404.
-func New(cfg config.Config, oauthSrv *oauth.Server, mcpHandler, metricsHandler http.Handler) http.Handler {
+func New(cfg config.Config, authSrv AuthServer, mcpHandler, metricsHandler http.Handler) http.Handler {
 	mux := http.NewServeMux()
-	oauthSrv.Mount(mux)
-	mux.Handle(patternMCP, mcpHandler)
+	authSrv.Mount(mux)
+	mux.Handle(pathMCP, mcpHandler)
 
 	if cfg.OpenAIAppsChallenge != "" {
 		mux.Handle(patternOpenAIChallenge, openAIChallengeHandler(cfg.OpenAIAppsChallenge))

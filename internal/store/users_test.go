@@ -13,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ory/fosite"
+
 	"github.com/samber/google-contacts-mcp/internal/crypto"
+	"github.com/samber/google-contacts-mcp/internal/mcpauth"
 )
 
 // Fixed test keys: 32 bytes each, base64-encoded.
@@ -55,6 +58,33 @@ func openTemp(t *testing.T) *Store {
 	return openAt(t, filepath.Join(t.TempDir(), "nested", "dir", "db.sqlite"), testKeyA)
 }
 
+// grantAuthToken stores an access token the authorization server issued to userID.
+func grantAuthToken(t *testing.T, s *Store, userID string) {
+	t.Helper()
+
+	req := fosite.NewRequest()
+	req.ID = "req-" + userID
+	req.Client = &mcpauth.Client{ID: "client-1"}
+	req.Session = &fosite.DefaultSession{Subject: userID}
+
+	if err := s.AuthStore(nil).CreateAccessTokenSession(context.Background(), "sig-"+userID, req); err != nil {
+		t.Fatalf("CreateAccessTokenSession: %v", err)
+	}
+}
+
+// authTokenCount counts the authorization server's tokens owned by userID.
+func authTokenCount(t *testing.T, s *Store, userID string) int {
+	t.Helper()
+
+	var n int
+	if err := s.db.QueryRowContext(context.Background(),
+		`SELECT count(*) FROM auth_tokens WHERE user_id = ?`, userID).Scan(&n); err != nil {
+		t.Fatalf("count auth_tokens: %v", err)
+	}
+
+	return n
+}
+
 func TestOpen_MigratesTwiceIdempotent(t *testing.T) {
 	t.Parallel()
 
@@ -82,14 +112,20 @@ func TestOpen_MigratesTwiceIdempotent(t *testing.T) {
 		t.Fatalf("count migrations: %v", err)
 	}
 
-	// Reopening must not apply any migration a second time: one row per embedded file.
+	// Reopening must not apply any migration a second time: one row per
+	// embedded file, the app's and the authorization server's.
 	files, err := fs.ReadDir(migrationsFS, migrationsDir)
 	if err != nil {
 		t.Fatalf("list embedded migrations: %v", err)
 	}
 
-	if n != len(files) {
-		t.Errorf("schema_migrations rows = %d, want %d (one per embedded migration)", n, len(files))
+	authFiles, err := fs.Glob(mcpauth.Migrations(), authMigrationGlob)
+	if err != nil {
+		t.Fatalf("list auth migrations: %v", err)
+	}
+
+	if want := len(files) + len(authFiles); n != want {
+		t.Errorf("schema_migrations rows = %d, want %d (one per embedded migration)", n, want)
 	}
 
 	if _, err := s2.UserBySubOrEmail(ctx, "sub-1"); err != nil {
@@ -121,6 +157,51 @@ func TestOpen_RejectsQueryInPath(t *testing.T) {
 	_, err := Open(context.Background(), filepath.Join(t.TempDir(), "db?x=1"), mustKeyring(t, testKeyA))
 	if err == nil {
 		t.Fatal("Open accepted a path with '?'")
+	}
+}
+
+func TestOpen_SecureDeleteOn(t *testing.T) {
+	t.Parallel()
+
+	s := openTemp(t)
+
+	var n int
+	if err := s.db.QueryRowContext(context.Background(), `PRAGMA secure_delete`).Scan(&n); err != nil {
+		t.Fatalf("pragma secure_delete: %v", err)
+	}
+
+	if n != 1 {
+		t.Errorf("secure_delete = %d, want 1", n)
+	}
+}
+
+func TestOpen_SecondStoreCanWrite(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	s1 := openAt(t, path, testKeyA)
+	s2 := openAt(t, path, testKeyA)
+
+	u, err := s1.UpsertUser(ctx, "sub-1", "a@example.com")
+	if err != nil {
+		t.Fatalf("UpsertUser: %v", err)
+	}
+
+	if err := s1.SaveGoogleToken(ctx, u.ID, GoogleToken{RefreshToken: "r", AccessToken: "a"}); err != nil {
+		t.Fatalf("SaveGoogleToken: %v", err)
+	}
+	// Rekey and DeleteUser open write transactions from the second handle.
+	if _, err := s2.Rekey(ctx); err != nil {
+		t.Fatalf("Rekey on second store: %v", err)
+	}
+
+	if err := s2.DeleteUser(ctx, u.ID); err != nil {
+		t.Fatalf("DeleteUser on second store: %v", err)
+	}
+
+	if _, err := s1.UserBySubOrEmail(ctx, "sub-1"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("first store still sees user: %v", err)
 	}
 }
 
@@ -430,11 +511,7 @@ func TestDeleteUser_Cascades(t *testing.T) {
 			t.Fatalf("SaveGoogleToken: %v", err)
 		}
 
-		if _, err := s.db.ExecContext(ctx,
-			`INSERT INTO oauth_tokens (signature, kind, request_id, user_id, client_id, data, expires_at, active)
-			 VALUES (?, 'access', 'req', ?, 'client', x'00', 0, 1)`, "sig-"+id, id); err != nil {
-			t.Fatalf("insert oauth_tokens: %v", err)
-		}
+		grantAuthToken(t, s, id)
 	}
 
 	if err := s.DeleteUser(ctx, u.ID); err != nil {
@@ -455,12 +532,12 @@ func TestDeleteUser_Cascades(t *testing.T) {
 		t.Errorf("google_tokens rows left = %d", n)
 	}
 
-	if n := count(`SELECT count(*) FROM oauth_tokens WHERE user_id = ?`, u.ID); n != 0 {
-		t.Errorf("oauth_tokens rows left = %d", n)
+	if n := authTokenCount(t, s, u.ID); n != 0 {
+		t.Errorf("auth_tokens rows left = %d", n)
 	}
 
-	if n := count(`SELECT count(*) FROM oauth_tokens WHERE user_id = ?`, keep.ID); n != 1 {
-		t.Errorf("other user's oauth_tokens rows = %d, want 1", n)
+	if n := authTokenCount(t, s, keep.ID); n != 1 {
+		t.Errorf("other user's auth_tokens rows = %d, want 1", n)
 	}
 
 	if _, err := s.UserBySubOrEmail(ctx, "sub-1"); !errors.Is(err, ErrNotFound) {
@@ -1038,11 +1115,7 @@ func TestDeleteUserIfRefresh(t *testing.T) {
 		t.Fatalf("SaveGoogleToken: %v", err)
 	}
 
-	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO oauth_tokens (signature, kind, request_id, user_id, client_id, data, expires_at, active)
-		 VALUES ('sig', 'access', 'req', ?, 'client', x'00', 0, 1)`, u.ID); err != nil {
-		t.Fatalf("insert oauth_tokens: %v", err)
-	}
+	grantAuthToken(t, s, u.ID)
 
 	if ok, err := s.DeleteUserIfRefresh(ctx, u.ID, "r1"); err != nil || ok {
 		t.Fatalf("mismatch: deleted %v, err %v; want false, nil", ok, err)
@@ -1070,9 +1143,8 @@ func assertDeleteIfRefreshMatches(t *testing.T, s *Store, u User) {
 		t.Errorf("user still found: %v", err)
 	}
 
-	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM oauth_tokens WHERE user_id = ?`, u.ID).Scan(&n); err != nil || n != 0 {
-		t.Errorf("oauth_tokens left = %d, err %v", n, err)
+	if n := authTokenCount(t, s, u.ID); n != 0 {
+		t.Errorf("auth_tokens left = %d", n)
 	}
 
 	if ok, err := s.DeleteUserIfRefresh(ctx, u.ID, "r2"); err != nil || ok {
@@ -1096,6 +1168,8 @@ func TestDeleteUserIfInactive(t *testing.T) {
 	if err := s.SaveGoogleToken(ctx, u.ID, GoogleToken{RefreshToken: "r1", AccessToken: "a1"}); err != nil {
 		t.Fatalf("SaveGoogleToken: %v", err)
 	}
+
+	grantAuthToken(t, s, u.ID)
 
 	ptr := func(v string) *string { return &v }
 	cutoff := base.Add(time.Hour)
@@ -1134,6 +1208,10 @@ func assertDeleteIfInactiveDeletes(t *testing.T, s *Store, u User, cutoff time.T
 
 	if _, err := s.GoogleToken(ctx, u.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("google token kept: %v", err)
+	}
+
+	if n := authTokenCount(t, s, u.ID); n != 0 {
+		t.Errorf("auth_tokens left = %d", n)
 	}
 
 	if ok, err := s.DeleteUserIfInactive(ctx, u.ID, cutoff, nil); err != nil || ok {

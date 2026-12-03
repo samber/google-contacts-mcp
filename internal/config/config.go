@@ -172,7 +172,7 @@ func newFlagSet(getenv func(string) string, r *raw) (*flag.FlagSet, error) {
 		listenDefault = net.JoinHostPort(portListenHost, port)
 	}
 
-	str(&r.baseURL, flagBaseURL, "", "public HTTPS URL, also the OAuth issuer (required)")
+	str(&r.baseURL, flagBaseURL, "", "public HTTPS URL without a path, also the OAuth issuer (required)")
 	str(&r.listen, flagListen, listenDefault, "listen address")
 	str(&r.dbPath, flagDBPath, defaultDBPath, "SQLite file")
 	str(&r.googleClientID, flagGoogleClientID, "", "Google OAuth client id (required)")
@@ -301,7 +301,7 @@ func Load(cmd string, args []string, getenv func(string) string) (Config, error)
 	errs = append(errs, validateRequired(spec, &r, cfg)...)
 
 	if r.baseURL != "" {
-		u, err := parseHTTPSURL(flagBaseURL, r.baseURL)
+		u, err := parseBaseURL(r.baseURL)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -396,6 +396,24 @@ func validateRates(cfg Config) []error {
 	}
 
 	return errs
+}
+
+// parseBaseURL accepts what parseHTTPSURL accepts, as an origin alone with at
+// most a trailing slash: the base URL is the OAuth issuer, to which every
+// endpoint path is appended, and the authorization server refuses an issuer
+// with a path, query or fragment.
+func parseBaseURL(raw string) (*url.URL, error) {
+	u, err := parseHTTPSURL(flagBaseURL, raw)
+	if err != nil {
+		return nil, err
+	}
+
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil ||
+		strings.ContainsAny(raw, "?#") {
+		return nil, fmt.Errorf("--%s: %q must be an origin, without a path, query, fragment or user", flagBaseURL, raw)
+	}
+
+	return u, nil
 }
 
 // parseHTTPSURL requires an absolute https URL, or http on a loopback host.
