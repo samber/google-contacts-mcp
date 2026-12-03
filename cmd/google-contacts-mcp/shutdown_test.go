@@ -8,168 +8,229 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 const (
-	// testBound is the shutdown bound injected in place of shutdownTimeout.
-	testBound = 500 * time.Millisecond
-	// testSlowFor is how long the slow handler works: well inside testBound.
-	testSlowFor = 100 * time.Millisecond
-	// testStopSlack absorbs scheduling delays when timing a stop.
-	testStopSlack = 2 * time.Second
+	// testStopTimeout and testStopReserve replace shutdownTimeout and
+	// shutdownReserve in the tests that reach the drain deadline: short, so
+	// they end quickly.
+	testStopTimeout = 2 * time.Second
+	testStopReserve = time.Second
+	// testSlowRequest is how long the slow handler works: well inside the
+	// drain bound.
+	testSlowRequest = 300 * time.Millisecond
+	// testSettle stands for the work a canceled handler does before it
+	// returns (a tool call writing its outcome).
+	testSettle = 100 * time.Millisecond
+	// slowBody is what the slow handler answers once its work is done.
+	slowBody = "done"
 )
 
-// shutdownFixture serves /slow, which answers after testSlowFor, and /stuck,
-// which only returns once its request context is cancelled.
-type shutdownFixture struct {
-	srv            *http.Server
-	base           string
-	cancelRequests context.CancelFunc
-	started        chan string
-	stuckErr       chan error
+// shutdownServer is one server run by serveUntilDone under a short bound.
+type shutdownServer struct {
+	addr     string
+	handlers *inFlight
+	// stop starts the shutdown.
+	stop context.CancelFunc
+	// served receives what serveUntilDone returned.
+	served chan error
 }
 
-func newShutdownFixture(t *testing.T) *shutdownFixture {
+// startShutdownServer serves h on a loopback port through serveUntilDone,
+// as runServe does, with a stop bounded by timeout, of which reserve is kept
+// after the drain. endStreams ends h's long-lived streams.
+func startShutdownServer(t *testing.T, timeout, reserve time.Duration, h http.Handler, endStreams func()) *shutdownServer {
 	t.Helper()
 
-	requests, cancelRequests := context.WithCancel(context.Background())
-	t.Cleanup(cancelRequests)
+	log := slog.New(slog.DiscardHandler)
 
-	f := &shutdownFixture{cancelRequests: cancelRequests, started: make(chan string, 2), stuckErr: make(chan error, 1)}
+	reqCtx, stopRequests := context.WithCancel(context.Background())
+	t.Cleanup(stopRequests)
+	t.Cleanup(endStreams)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/slow", func(w http.ResponseWriter, _ *http.Request) {
-		f.started <- "slow"
+	handlers := newInFlight()
+	srv := newHTTPServer(reqCtx, "127.0.0.1:0", handlers.track(h), log)
 
-		time.Sleep(testSlowFor)
-
-		_, _ = io.WriteString(w, "done")
-	})
-	mux.HandleFunc("/stuck", func(_ http.ResponseWriter, r *http.Request) {
-		f.started <- "stuck"
-
-		<-r.Context().Done()
-
-		f.stuckErr <- r.Context().Err()
-	})
-
-	f.srv = newHTTPServer(requests, "127.0.0.1:0", mux, slog.New(slog.DiscardHandler))
-
-	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", f.srv.Addr)
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", srv.Addr)
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		t.Fatal(err)
 	}
 
-	go func() { _ = f.srv.Serve(ln) }()
+	serveCtx, stopServe := context.WithCancel(context.Background())
+	t.Cleanup(stopServe)
 
-	t.Cleanup(func() { _ = f.srv.Close() })
-
-	f.base = "http://" + ln.Addr().String()
-
-	return f
-}
-
-// get starts a GET of path and returns the channel its body (or error) lands on.
-func (f *shutdownFixture) get(t *testing.T, path string) <-chan string {
-	t.Helper()
-
-	out := make(chan string, 1)
+	s := &shutdownServer{addr: ln.Addr().String(), handlers: handlers, stop: stopServe, served: make(chan error, 1)}
+	plan := shutdownPlan{
+		timeout: timeout, reserve: reserve,
+		endStreams: endStreams, stopRequests: stopRequests, handlers: handlers,
+	}
 
 	go func() {
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, f.base+path, nil)
+		_, err := serveUntilDone(serveCtx, log, []*http.Server{srv}, []net.Listener{ln}, plan)
+		s.served <- err
+	}()
+
+	return s
+}
+
+// waitServed waits up to limit for serveUntilDone to return, and returns
+// what it returned and how long it took since start.
+func (s *shutdownServer) waitServed(t *testing.T, start time.Time, limit time.Duration) (time.Duration, error) {
+	t.Helper()
+
+	select {
+	case err := <-s.served:
+		return time.Since(start), err
+	case <-time.After(limit):
+		t.Fatalf("shutdown still running after %v", limit)
+		return 0, nil
+	}
+}
+
+// waitHandlers waits until n handlers run on s.
+func (s *shutdownServer) waitHandlers(t *testing.T, n int) {
+	t.Helper()
+
+	deadline := time.Now().Add(serveWait)
+	for s.handlers.count() != n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d handlers running, want %d", s.handlers.count(), n)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// getAsync sends GET url in the background and delivers the body, or the
+// error.
+func getAsync(t *testing.T, url string) <-chan string {
+	t.Helper()
+
+	got := make(chan string, 1)
+
+	go func() {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
 		if err != nil {
-			out <- "error: " + err.Error()
+			got <- err.Error()
 			return
 		}
 
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
-			out <- "error: " + err.Error()
+			got <- err.Error()
 			return
 		}
+
 		defer func() { _ = resp.Body.Close() }()
 
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
-			out <- "error: " + err.Error()
+			got <- err.Error()
 			return
 		}
 
-		out <- string(body)
+		got <- string(body)
 	}()
 
-	return out
+	return got
 }
 
-func (f *shutdownFixture) waitStarted(t *testing.T, n int) {
-	t.Helper()
-
-	for range n {
-		select {
-		case <-f.started:
-		case <-time.After(testStopSlack):
-			t.Fatal("handler did not start")
-		}
-	}
-}
-
-func TestStopServers_SlowRequestFinishesBeforeTheBound(t *testing.T) {
+// TestShutdownLetsSlowRequestFinish: a request in flight when the shutdown
+// starts runs to its end, context intact, and the shutdown then ends at once
+// without an error.
+func TestShutdownLetsSlowRequestFinish(t *testing.T) {
 	t.Parallel()
 
-	f := newShutdownFixture(t)
-	slow := f.get(t, "/slow")
-	f.waitStarted(t, 1)
+	started := make(chan struct{})
+
+	var canceled atomic.Bool
+
+	_, endStreams := newDraining()
+	s := startShutdownServer(t, serveWait, testStopReserve, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		time.Sleep(testSlowRequest)
+		canceled.Store(r.Context().Err() != nil)
+
+		_, _ = io.WriteString(w, slowBody)
+	}), endStreams)
+
+	body := getAsync(t, "http://"+s.addr+"/")
+
+	<-started
 
 	start := time.Now()
-	if err := stopServers(slog.New(slog.DiscardHandler), []*http.Server{f.srv}, start.Add(testBound), f.cancelRequests); err != nil {
-		t.Errorf("stopServers: %v", err)
+
+	s.stop()
+
+	took, err := s.waitServed(t, start, serveWait)
+	if err != nil {
+		t.Errorf("serveUntilDone = %v, want nil after a clean drain", err)
 	}
 
-	if elapsed := time.Since(start); elapsed >= testBound {
-		t.Errorf("stop took %v, want it to end with the slow request, before %v", elapsed, testBound)
+	if took >= serveWait-testStopReserve {
+		t.Errorf("shutdown took %v: it waited for the drain bound", took)
 	}
 
-	if got := <-slow; got != "done" {
-		t.Errorf("slow response = %q, want done", got)
+	if got := <-body; got != slowBody {
+		t.Errorf("response = %q, want %q", got, slowBody)
+	}
+
+	if canceled.Load() {
+		t.Error("the slow request's context was canceled before it finished")
 	}
 }
 
-func TestStopServers_StuckRequestCancelledAtTheBound(t *testing.T) {
+// TestShutdownCancelsStuckRequestAtDeadline: a request still running at the
+// drain deadline is canceled then, the shutdown waits for its handler to
+// return before it ends, and it reports the deadline, so the process exits
+// with a failure.
+func TestShutdownCancelsStuckRequestAtDeadline(t *testing.T) {
 	t.Parallel()
 
-	f := newShutdownFixture(t)
-	slow := f.get(t, "/slow")
-	stuck := f.get(t, "/stuck")
-	f.waitStarted(t, 2)
+	started := make(chan struct{})
+
+	var canceledAt, returnedAt atomic.Int64
+
+	_, endStreams := newDraining()
+	s := startShutdownServer(t, testStopTimeout, testStopReserve, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		canceledAt.Store(time.Now().UnixNano())
+		time.Sleep(testSettle)
+		returnedAt.Store(time.Now().UnixNano())
+	}), endStreams)
+
+	_ = getAsync(t, "http://"+s.addr+"/")
+
+	<-started
 
 	start := time.Now()
-	err := stopServers(slog.New(slog.DiscardHandler), []*http.Server{f.srv}, start.Add(testBound), f.cancelRequests)
-	elapsed := time.Since(start)
 
+	s.stop()
+
+	took, err := s.waitServed(t, start, serveWait)
 	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("stopServers = %v, want the deadline error", err)
+		t.Errorf("serveUntilDone = %v, want context.DeadlineExceeded", err)
 	}
 
-	if elapsed < testBound || elapsed > testBound+testStopSlack {
-		t.Errorf("stop took %v, want about %v", elapsed, testBound)
+	if bound := testStopTimeout - testStopReserve; took < bound {
+		t.Errorf("shutdown took %v, want at least the drain bound %v", took, bound)
 	}
 
-	if got := <-slow; got != "done" {
-		t.Errorf("slow response = %q, want done", got)
+	if took > testStopTimeout+time.Second {
+		t.Errorf("shutdown took %v, want about the %v bound", took, testStopTimeout)
 	}
 
-	select {
-	case err := <-f.stuckErr:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("stuck request context = %v, want canceled", err)
-		}
-	case <-time.After(testStopSlack):
-		t.Error("stuck request was never cancelled")
+	if at := time.Unix(0, canceledAt.Load()).Sub(start); canceledAt.Load() == 0 || at < testStopTimeout-testStopReserve {
+		t.Errorf("handler canceled %v after the stop, want at the drain deadline %v", at, testStopTimeout-testStopReserve)
 	}
 
-	<-stuck
+	if returnedAt.Load() == 0 {
+		t.Error("shutdown ended before the canceled handler returned")
+	}
 }
 
 func TestWaitUntil(t *testing.T) {
@@ -178,7 +239,7 @@ func TestWaitUntil(t *testing.T) {
 	var done sync.WaitGroup
 	done.Go(func() {})
 
-	if !waitUntil(&done, time.Now().Add(testBound)) {
+	if !waitUntil(&done, time.Now().Add(serveWait)) {
 		t.Error("finished work: waitUntil = false, want true")
 	}
 
@@ -189,11 +250,11 @@ func TestWaitUntil(t *testing.T) {
 	stuck.Go(func() { <-release })
 
 	start := time.Now()
-	if waitUntil(&stuck, start.Add(testBound)) {
+	if waitUntil(&stuck, start.Add(testSlowRequest)) {
 		t.Error("stuck work: waitUntil = true, want false")
 	}
 
-	if elapsed := time.Since(start); elapsed < testBound || elapsed > testBound+testStopSlack {
-		t.Errorf("waitUntil returned after %v, want about %v", elapsed, testBound)
+	if elapsed := time.Since(start); elapsed < testSlowRequest || elapsed > serveWait {
+		t.Errorf("waitUntil returned after %v, want about %v", elapsed, testSlowRequest)
 	}
 }
