@@ -32,6 +32,7 @@ npm test         # unit tests of the page scripts
 npm run build    # static build into dist/
 npm run verify   # contrast of the tokens + the dist gate (run after build)
 node scripts/og.mjs  # regenerate public/og.png by hand when the design changes; it reads the logo from public/favicon.svg
+node scripts/optimize-images.mjs  # then write public/og-optimized.png from it; commit both PNGs
 ```
 
 ## Gates
@@ -39,7 +40,7 @@ node scripts/og.mjs  # regenerate public/og.png by hand when the design changes;
 Run `check`, `test`, `build`, `verify` before every commit that touches `site/`.
 
 - `scripts/check-contrast.mjs`: WCAG contrast of the palette tokens, light and dark.
-- `scripts/check-dist.mjs`: built pages, canonical URLs, one `h1`, titles of 60 characters at most and meta descriptions of 70 to 160, each unique per indexable page, footer links, no external host, JSON-LD, sitemap, `robots.txt`, `llms.txt`, `og.png`, scripts under 1.5 KB gzipped, tool list equal to `internal/tools`, privacy and terms requirements, the `NOT_AFFILIATED` sentence ("not affiliated with or endorsed by Google") in the footer and on the privacy page. The privacy page must not claim the site sets no cookies, runs no analytics or loads nothing from another site: production pages load third-party analytics.
+- `scripts/check-dist.mjs`: built pages, canonical URLs, one `h1`, titles of 60 characters at most and meta descriptions of 70 to 160, each unique per indexable page, footer links, no external host, JSON-LD, sitemap, `robots.txt`, `llms.txt`, `og.png` kept as the original with every page's `og:image` and `twitter:image` on `og-optimized.png`, scripts under 1.5 KB gzipped, tool list equal to `internal/tools`, privacy and terms requirements, the `NOT_AFFILIATED` sentence ("not affiliated with or endorsed by Google") in the footer and on the privacy page. The privacy page must not claim the site sets no cookies, runs no analytics or loads nothing from another site: production pages load third-party analytics.
 - Lighthouse on `/` and `/privacy` is a manual pre-launch check: target above 90 on all four scores.
 
 ## Rules

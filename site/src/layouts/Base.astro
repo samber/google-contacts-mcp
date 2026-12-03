@@ -23,7 +23,7 @@ const INDEX_DIRECTIVES = 'index, follow, max-image-preview:large, max-snippet:-1
 // Browser chrome colours; equal to --desk in tokens.css, light and dark.
 const THEME_LIGHT = '#ffffff';
 const THEME_DARK = '#0a1424';
-// public/og.png is rendered at this size by scripts/og.mjs.
+// public/og.png is rendered at this size by scripts/og.mjs; og-optimized.png keeps it.
 const OG_IMAGE_WIDTH = 1200;
 const OG_IMAGE_HEIGHT = 630;
 const OG_IMAGE_ALT = 'Google Contacts MCP: let Claude and ChatGPT manage your Google Contacts.';
@@ -39,7 +39,8 @@ type Props = {
   noindex?: boolean;
 };
 
-const { title, description, path, ogImage = '/og.png', noindex = false } = Astro.props;
+// public/og-optimized.png: palette PNG written from og.png (the original) by scripts/optimize-images.mjs.
+const { title, description, path, ogImage = '/og-optimized.png', noindex = false } = Astro.props;
 const canonical = new URL(path, SITE_URL).href;
 const image = new URL(ogImage, SITE_URL).href;
 ---

@@ -314,7 +314,21 @@ if (!existsSync(`${DIST}llms.txt`)) {
     if (!llms.includes(link)) fail(`llms.txt does not link ${link}`);
   }
 }
+// public/og.png is the original that scripts/og.mjs renders; pages reference the optimized copy.
+const OG_IMAGE_URL = `${SITE_URL}/og-optimized.png`;
 if (!existsSync(`${DIST}og.png`)) fail('og.png is missing');
+if (!existsSync(`${DIST}og-optimized.png`)) fail('og-optimized.png is missing');
+for (const { file } of PAGES) {
+  if (!existsSync(`${DIST}${file}`)) continue;
+  const html = read(file);
+  for (const [tag, pattern] of [
+    ['og:image', /<meta\s+property="og:image"\s+content="([^"]*)"/],
+    ['twitter:image', /<meta\s+name="twitter:image"\s+content="([^"]*)"/],
+  ]) {
+    const url = html.match(pattern)?.[1];
+    if (url !== OG_IMAGE_URL) fail(`${file}: ${tag} is ${url ?? 'missing'}, want ${OG_IMAGE_URL}`);
+  }
+}
 
 if (failures.length > 0) {
   // bearer:disable javascript_lang_logger_leak
