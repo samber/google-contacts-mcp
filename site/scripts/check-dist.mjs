@@ -224,8 +224,9 @@ if (existsSync(`${DIST}privacy.html`)) {
   const html = read('privacy.html');
   if (!visibleText(html).includes(LIMITED_USE_SENTENCE)) fail('privacy.html: the Google Limited Use sentence is missing or altered');
   if (!html.includes(`href="${GOOGLE_POLICY_URL}"`)) fail('privacy.html: link to the Google API Services User Data Policy is missing');
-  if (!visibleText(html).includes('This website sets no cookies and runs no analytics.')) {
-    fail('privacy.html: the no-cookies, no-analytics statement is missing');
+  // Production pages load third-party analytics (ALLOWED_HOSTS), so the policy must never claim the opposite.
+  for (const claim of [/no cookies/i, /no analytics/i, /loads nothing from another site/i]) {
+    if (claim.test(visibleText(html))) fail(`privacy.html: claims "${claim.source}", false while the pages load analytics`);
   }
 }
 if (existsSync(`${DIST}terms.html`) && !visibleText(read('terms.html')).includes('French law')) {
