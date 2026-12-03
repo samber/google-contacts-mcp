@@ -38,8 +38,14 @@ func testConfig(t *testing.T) config.Config {
 		t.Fatalf("parse base: %v", err)
 	}
 
+	site, err := url.Parse(testSiteURL)
+	if err != nil {
+		t.Fatalf("parse site: %v", err)
+	}
+
 	return config.Config{
 		BaseURL:         u,
+		SiteURL:         site,
 		GoogleClientID:  "client-id",
 		EnableDCR:       true,
 		MetricsPath:     testMetricsPath,
@@ -277,14 +283,7 @@ func TestRoutes_MCPAndOAuthMounted(t *testing.T) {
 func TestHome_RedirectsToSite(t *testing.T) {
 	t.Parallel()
 
-	h := newHandler(t, func(c *config.Config) {
-		u, err := url.Parse(testSiteURL)
-		if err != nil {
-			t.Fatalf("parse site: %v", err)
-		}
-
-		c.SiteURL = u
-	})
+	h := newHandler(t, nil)
 
 	res := do(t, h, http.MethodGet, "/", nil)
 	if res.status != http.StatusFound {
@@ -301,25 +300,26 @@ func TestHome_RedirectsToSite(t *testing.T) {
 	}
 }
 
-func TestHome_NoSiteIs404(t *testing.T) {
+func TestNew_NilSiteURLPanicsClearly(t *testing.T) {
 	t.Parallel()
 
-	h := newHandler(t, nil)
-	unknown := do(t, h, http.MethodGet, "/no-such-page", nil)
-	assertSame404(t, do(t, h, http.MethodGet, "/", nil), unknown)
+	cfg := testConfig(t)
+	cfg.SiteURL = nil
+
+	defer func() {
+		msg, _ := recover().(string)
+		if !strings.Contains(msg, "SiteURL is required") {
+			t.Errorf("panic = %q, want a message naming SiteURL", msg)
+		}
+	}()
+
+	New(cfg, nil, fixed(mcpBody), fixed(metricsBody))
 }
 
 func TestPrivacy_RouteRemoved(t *testing.T) {
 	t.Parallel()
 
-	h := newHandler(t, func(c *config.Config) {
-		u, err := url.Parse(testSiteURL)
-		if err != nil {
-			t.Fatalf("parse site: %v", err)
-		}
-
-		c.SiteURL = u
-	})
+	h := newHandler(t, nil)
 
 	if res := do(t, h, http.MethodGet, "/privacy", nil); res.status != http.StatusNotFound {
 		t.Errorf("GET /privacy: status %d, want 404", res.status)

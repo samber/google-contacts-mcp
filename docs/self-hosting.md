@@ -44,6 +44,7 @@ Flags come before positional arguments, for example `google-contacts-mcp disconn
 - `serve`, `rekey` and `disconnect` refuse to open a database that records a migration the binary does not embed, with an error naming the file: an older binary does not run on a database a newer one migrated. Run the newer build again or restore a backup made with the older one; never delete the file.
 - **Upgrading to the shared authorization server** (the first release after v1.0.0). Back up the database first: the first start migrates it one way (`003_mcpauth_switch.sql`), and the previous binary refuses the migrated file. Then expect:
   - One reconnect. The migration keeps the users, their Google tokens and the clients registered through DCR, and drops every token issued to assistants, every sign-in in progress and the cached client documents. Every user then re-authorizes their assistant once (consent page, then Google). If your `--base-url` was already an origin, nobody removes or re-adds a connector.
+  - `serve` now requires `--site-url` (`SITE_URL`), the website `GET /` redirects to. Without it, `serve` fails at startup.
   - A `--base-url` with a path was accepted before and now fails at startup. Give the origin alone, such as `https://contacts.example.com`. Moving to an origin changes 2 URLs. The Google redirect URI is `<base-url>/oauth/google/callback`: register the new one on your OAuth client in the Google Cloud console. The MCP URL is `<base-url>/mcp`: every user must update the connector URL in their assistant.
   - Metrics are prefixed `google_contacts_mcp_` instead of `gcmcp_`: update dashboards and alerts. `oauth_client_auth_total`, `oauth_key_set_fetches_total` and `oauth_documents_refused_total` are new (see [Metrics](#metrics)).
   - Authorization log messages start with `mcpauth:`, and Google sign-in ones with `googleauth:`, instead of `oauth:`: update alerts keyed on them.
@@ -72,12 +73,12 @@ Every flag can also be set with an environment variable of the same name, upperc
 | `--metrics-password-file` | `METRICS_PASSWORD_FILE` | none                                                    | File holding the basic-auth password. Safer than passing it on the command line. Cannot be combined with `--metrics-password`.                                                           |
 | `--rate-limit-reads`      | `RATE_LIMIT_READS`      | `120`                                                   | Read tool calls per user per minute.                                                                                                                                                     |
 | `--rate-limit-writes`     | `RATE_LIMIT_WRITES`     | `30`                                                    | Write tool calls per user per minute.                                                                                                                                                    |
-| `--site-url`              | `SITE_URL`              | none                                                    | Website URL. `GET /` redirects to it with a 302. Without it, `/` answers 404. Must be `https`, or `http` on `localhost`.                                                                 |
+| `--site-url`              | `SITE_URL`              | required for `serve`                                    | Website URL. `GET /` redirects to it with a 302. Must be `https`, or `http` on `localhost`.                                                                                              |
 | `--openai-apps-challenge` | `OPENAI_APPS_CHALLENGE` | none                                                    | OpenAI domain-verification token, served as plain text at `/.well-known/openai-apps-challenge`. Without it, that path answers 404. See [directory submissions](directory-submission.md). |
 
 Required values per command:
 
-- `serve`: `--base-url`, `--db-path`, `--google-client-id`, `GOOGLE_CLIENT_SECRET`, `ENCRYPTION_KEYS`.
+- `serve`: `--base-url`, `--site-url`, `--db-path`, `--google-client-id`, `GOOGLE_CLIENT_SECRET`, `ENCRYPTION_KEYS`.
 - `disconnect`: `--db-path`, `--google-client-id`, `GOOGLE_CLIENT_SECRET`, `ENCRYPTION_KEYS`. The client id and secret revoke the grant at Google.
 - `rekey`: `--db-path`, `ENCRYPTION_KEYS`.
 
@@ -150,6 +151,6 @@ The database lives on your volume, so your backups hold this data until they exp
 
 ## Website
 
-`GET /` redirects to `--site-url`; without it, `/` answers 404. The `site/` directory holds the Astro site of the hosted instance (landing page, privacy policy, terms), which you can adapt. Publish your own privacy policy: it must match what the server stores (see [What the server stores](#what-the-server-stores)), and Google's verification looks for it and for your home page on your verified domain.
+`GET /` redirects to `--site-url`, which `serve` requires. The `site/` directory holds the Astro site of the hosted instance (landing page, privacy policy, terms), which you can adapt. Publish your own privacy policy: it must match what the server stores (see [What the server stores](#what-the-server-stores)), and Google's verification looks for it and for your home page on your verified domain.
 
 Once the server runs, connect your assistant as described in [Connect Claude and ChatGPT](../README.md#1-connect-claude-and-chatgpt).

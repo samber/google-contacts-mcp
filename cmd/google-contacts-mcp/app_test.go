@@ -100,7 +100,8 @@ func (a *testApp) restart(t *testing.T, opts mcpauth.Config) {
 
 	built, err := newApp(appDeps{
 		cfg: config.Config{
-			BaseURL: base, GoogleClientID: googletest.ClientID, GoogleClientSecret: googletest.ClientSecret,
+			BaseURL: base, SiteURL: &url.URL{Scheme: "https", Host: "site.example.com"},
+			GoogleClientID: googletest.ClientID, GoogleClientSecret: googletest.ClientSecret,
 			EnableDCR: opts.EnableDCR, RateLimitReads: testRateLimit, RateLimitWrites: testRateLimit,
 		},
 		auth:      opts,

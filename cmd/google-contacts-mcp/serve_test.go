@@ -35,6 +35,7 @@ func serveConfig(t *testing.T, extra ...string) config.Config {
 
 	args := append([]string{
 		"--base-url=http://localhost:8080",
+		"--site-url=http://localhost:4321",
 		"--listen=127.0.0.1:0",
 		"--db-path=" + filepath.Join(t.TempDir(), "db.sqlite"),
 		"--google-client-id=client-id",

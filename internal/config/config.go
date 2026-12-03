@@ -102,7 +102,8 @@ type Config struct {
 	MetricsPassword string
 	RateLimitReads  int
 	RateLimitWrites int
-	// SiteURL is where GET / redirects; nil (nullable) when no website is configured.
+	// SiteURL is where GET / redirects; required by serve, nil (nullable)
+	// for the other commands.
 	SiteURL *url.URL
 	// OpenAIAppsChallenge is the domain-verification token served at
 	// /.well-known/openai-apps-challenge; empty (nullable) serves nothing.
@@ -187,7 +188,7 @@ func newFlagSet(getenv func(string) string, r *raw) (*flag.FlagSet, error) {
 	str(&r.metricsPasswordFile, flagMetricsPasswordFile, "", "file holding the metrics basic-auth password")
 	integer(&r.rateLimitReads, flagRateLimitReads, defaultRateLimitReads, "per-user reads per minute")
 	integer(&r.rateLimitWrites, flagRateLimitWrites, defaultRateLimitWrites, "per-user writes per minute")
-	str(&r.siteURL, flagSiteURL, "", "website URL that GET / redirects to (empty: / answers 404)")
+	str(&r.siteURL, flagSiteURL, "", "website URL that GET / redirects to (required)")
 	str(&r.openAIAppsChallenge, flagOpenAIAppsChallenge, "", "OpenAI domain-verification token served at /.well-known/openai-apps-challenge (empty: 404)")
 
 	return fs, errors.Join(errs...)
@@ -218,6 +219,7 @@ const (
 // Keys of the values a command may require; flags carry a "--" prefix in errors.
 const (
 	reqBaseURL            = "--" + flagBaseURL
+	reqSiteURL            = "--" + flagSiteURL
 	reqDBPath             = "--" + flagDBPath
 	reqGoogleClientID     = "--" + flagGoogleClientID
 	reqGoogleClientSecret = envGoogleClientSecret
@@ -236,7 +238,7 @@ type commandSpec struct {
 
 var commandSpecs = map[string]commandSpec{
 	CmdServe: {required: []string{
-		reqBaseURL, reqDBPath, reqGoogleClientID, reqGoogleClientSecret,
+		reqBaseURL, reqSiteURL, reqDBPath, reqGoogleClientID, reqGoogleClientSecret,
 		reqEncryptionKeys,
 	}},
 	CmdRekey: {required: []string{reqDBPath, reqEncryptionKeys}},
@@ -366,6 +368,7 @@ func validateArgs(cmd string, spec commandSpec, args []string) []error {
 func validateRequired(spec commandSpec, r *raw, cfg Config) []error {
 	values := map[string]string{
 		reqBaseURL:            r.baseURL,
+		reqSiteURL:            strings.TrimSpace(r.siteURL),
 		reqDBPath:             cfg.DBPath,
 		reqGoogleClientID:     cfg.GoogleClientID,
 		reqGoogleClientSecret: cfg.GoogleClientSecret,

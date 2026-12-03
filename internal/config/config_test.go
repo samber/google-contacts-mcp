@@ -14,7 +14,11 @@ import (
 var requiredArgs = []string{
 	"--base-url=https://contacts.example.com",
 	"--google-client-id=client-id",
+	"--site-url=" + testSiteURL,
 }
+
+// testSiteURL is the website URL of requiredArgs.
+const testSiteURL = "https://site.example.com"
 
 // testEncryptionKeys is a syntactically plausible keyring entry; Load only
 // checks that the value is non-empty.
@@ -39,6 +43,19 @@ func envFunc(extra map[string]string) func(string) string {
 
 func withArgs(extra ...string) []string {
 	return append(append([]string{}, requiredArgs...), extra...)
+}
+
+// withoutArg returns requiredArgs without the flag named prefix ("--site-url").
+func withoutArg(prefix string) []string {
+	var args []string
+
+	for _, a := range requiredArgs {
+		if !strings.HasPrefix(a, prefix+"=") {
+			args = append(args, a)
+		}
+	}
+
+	return args
 }
 
 func TestLoad_Defaults(t *testing.T) {
@@ -104,8 +121,8 @@ func TestLoad_ProvidedValues(t *testing.T) {
 		t.Errorf("secrets not read from env: %q %q", cfg.GoogleClientSecret, cfg.EncryptionKeys)
 	}
 
-	if cfg.SiteURL != nil {
-		t.Errorf("SiteURL = %v, want nil when unset", cfg.SiteURL)
+	if cfg.SiteURL == nil || cfg.SiteURL.String() != testSiteURL {
+		t.Errorf("SiteURL = %v, want %q", cfg.SiteURL, testSiteURL)
 	}
 }
 
@@ -151,7 +168,7 @@ func TestLoad_SiteURL(t *testing.T) {
 func TestLoad_SiteURLFromEnv(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := Load(CmdServe, withArgs(), envFunc(map[string]string{"SITE_URL": "https://site.example.com"}))
+	cfg, err := Load(CmdServe, withoutArg("--site-url"), envFunc(map[string]string{"SITE_URL": "https://site.example.com"}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -315,20 +332,13 @@ func TestLoad_Required(t *testing.T) {
 	flagCases := map[string]string{
 		"base-url":         "--base-url",
 		"google-client-id": "--google-client-id",
+		"site-url":         "--site-url",
 	}
 	for name, prefix := range flagCases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			var args []string
-
-			for _, a := range requiredArgs {
-				if !strings.HasPrefix(a, prefix+"=") {
-					args = append(args, a)
-				}
-			}
-
-			_, err := Load(CmdServe, args, envFunc(nil))
+			_, err := Load(CmdServe, withoutArg(prefix), envFunc(nil))
 			if err == nil || !strings.Contains(err.Error(), name) {
 				t.Errorf("err = %v, want error naming %s", err, name)
 			}
@@ -372,10 +382,7 @@ func TestLoad_BaseURLMustBeHTTPSOrigin(t *testing.T) {
 		t.Run(raw, func(t *testing.T) {
 			t.Parallel()
 
-			args := []string{
-				"--base-url=" + raw,
-				"--google-client-id=client-id",
-			}
+			args := append(withoutArg("--base-url"), "--base-url="+raw)
 
 			_, err := Load(CmdServe, args, envFunc(nil))
 			if ok && err != nil {
@@ -542,6 +549,10 @@ func TestLoad_RekeyMinimalRequirements(t *testing.T) {
 		t.Errorf("cfg = %+v", cfg)
 	}
 
+	if cfg.SiteURL != nil {
+		t.Errorf("SiteURL = %v, want nil: only serve reads --site-url", cfg.SiteURL)
+	}
+
 	if _, err := Load(CmdRekey, nil, func(string) string { return "" }); err == nil ||
 		!strings.Contains(err.Error(), envEncryptionKeys) {
 		t.Errorf("missing keys: err = %v", err)
@@ -609,7 +620,7 @@ func TestLoad_GoogleCredentialsTrimmed(t *testing.T) {
 	secret := requiredEnv[envGoogleClientSecret]
 
 	// requiredArgs without --google-client-id, so the id comes from the env.
-	cfg, err := Load(CmdServe, requiredArgs[:1], envFunc(map[string]string{
+	cfg, err := Load(CmdServe, withoutArg("--google-client-id"), envFunc(map[string]string{
 		EnvName(flagGoogleClientID): " client-id\n",
 		envGoogleClientSecret:       "\t" + secret + "\n",
 	}))
