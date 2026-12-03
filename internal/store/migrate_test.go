@@ -262,7 +262,8 @@ func TestOpen_UnknownMigrationRefusedBeforeAnyMigration(t *testing.T) {
 
 	const (
 		// authVersionPrefix starts every version mcpauth.Migrate records.
-		authVersionPrefix   = "mcpauth/"
+		authVersionPrefix = "mcpauth/"
+		// futureAuthMigration stands for a version only a newer build embeds.
 		futureAuthMigration = authVersionPrefix + "999_future.sql"
 	)
 
