@@ -23,7 +23,9 @@ The server listens on `127.0.0.1:8080`, stores its database in `./data/google-co
 
 Plain `http` is accepted only for `localhost` and `127.0.0.1`. Claude and ChatGPT connect from their own cloud, so they cannot reach a server on your laptop: to try them, expose the server through an HTTPS tunnel and use the tunnel URL as `--base-url`, or deploy it on a server with a public HTTPS address.
 
-No prebuilt binary or Docker image is published today: build with `go install` or `go build ./cmd/google-contacts-mcp` (`CGO_ENABLED=0` works); `make build` only checks that every package compiles.
+No prebuilt binary or Docker image is published today: build with `go install`, `go build ./cmd/google-contacts-mcp` (`CGO_ENABLED=0` works) or `make build`.
+
+**Version.** `google-contacts-mcp version` prints the build's version, and every call to Google sends it in the User-Agent (`google-contacts-mcp/<version>`). `make build` writes `dist/google-contacts-mcp` stamped with `git describe --tags --always --dirty`; override it with `make build VERSION=v1.2.3`. With plain `go build`, stamp it yourself: `go build -ldflags "-X main.version=v1.2.3" ./cmd/google-contacts-mcp`. An unstamped binary reports the module version Go recorded (`go install ...@v1.2.3` gives `v1.2.3`), else the first 12 characters of the git commit (with `-dirty` for uncommitted changes), else `dev`.
 
 ## Commands
 

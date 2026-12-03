@@ -497,3 +497,55 @@ func TestPeople401_OtherRefreshErrorKeepsUser(t *testing.T) {
 		t.Errorf("UserBySubOrEmail: %v, want the user kept", err)
 	}
 }
+
+// TestUserAgent_OnEveryGoogleCall checks that the code exchange, a token
+// refresh, a People API call and a revoke all send the configured
+// User-Agent, the People API one included although its client library sets
+// its own.
+func TestUserAgent_OnEveryGoogleCall(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	env := newTestEnv(t)
+
+	if _, err := env.up.Exchange(ctx, "code-1", "verifier-1"); err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+
+	if got := env.fake.userAgent(routeToken); got != testUserAgent {
+		t.Errorf("code exchange User-Agent = %q, want %q", got, testUserAgent)
+	}
+
+	env.expireToken(t)
+
+	if _, err := env.people(t).Search(ctx, "ada", 10); err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+
+	for _, rt := range []string{routeToken, routeSearch} {
+		if got := env.fake.userAgent(rt); got != testUserAgent {
+			t.Errorf("%s User-Agent = %q, want %q", rt, got, testUserAgent)
+		}
+	}
+
+	if err := env.up.Revoke(ctx, testRefreshToken); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+
+	if got := env.fake.userAgent(routeRevoke); got != testUserAgent {
+		t.Errorf("revoke User-Agent = %q, want %q", got, testUserAgent)
+	}
+}
+
+// TestNewUpstream_KeepsCallerClient checks that adding the User-Agent leaves
+// the caller's client untouched.
+func TestNewUpstream_KeepsCallerClient(t *testing.T) {
+	t.Parallel()
+
+	base := &http.Client{Timeout: time.Second}
+	NewUpstream(UpstreamConfig{UserAgent: testUserAgent}, nil, base)
+
+	if base.Transport != nil {
+		t.Errorf("caller's Transport = %T, want it unchanged (nil)", base.Transport)
+	}
+}

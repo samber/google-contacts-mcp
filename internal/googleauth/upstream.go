@@ -70,9 +70,12 @@ func PageTemplates() fs.FS {
 }
 
 // NewIDTokenVerifier checks Google ID tokens issued to clientID, with Google's
-// published keys.
-func NewIDTokenVerifier(clientID string) *oidc.IDTokenVerifier {
-	ctx := oidc.ClientContext(context.Background(), &http.Client{Timeout: jwksFetchTimeout})
+// published keys, fetched with userAgent as the User-Agent.
+func NewIDTokenVerifier(clientID, userAgent string) *oidc.IDTokenVerifier {
+	ctx := oidc.ClientContext(context.Background(), &http.Client{
+		Timeout:   jwksFetchTimeout,
+		Transport: google.UserAgentTransport(nil, userAgent),
+	})
 
 	return oidc.NewVerifier(googleIssuer, oidc.NewRemoteKeySet(ctx, googleJWKSURL), &oidc.Config{ClientID: clientID})
 }

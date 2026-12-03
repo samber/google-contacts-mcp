@@ -19,9 +19,6 @@ import (
 	"github.com/samber/google-contacts-mcp/internal/store"
 )
 
-// version is set at build time with -ldflags "-X main.version=<tag>".
-var version = "dev"
-
 const (
 	cmdGenkey  = "genkey"
 	cmdVersion = "version"
@@ -63,7 +60,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 
 // runVersion prints the build version.
 func runVersion(stdout io.Writer) int {
-	if _, err := fmt.Fprintln(stdout, version); err != nil {
+	if _, err := fmt.Fprintln(stdout, buildVersion()); err != nil {
 		return exitFailure
 	}
 
@@ -162,12 +159,18 @@ func runDisconnect(ctx context.Context, cfg config.Config, stdout io.Writer) (er
 	}
 	defer func() { err = errors.Join(err, st.Close()) }()
 
-	up := google.NewUpstream(google.UpstreamConfig{
-		ClientID:     cfg.GoogleClientID,
-		ClientSecret: cfg.GoogleClientSecret,
-	}, st, nil)
+	up := google.NewUpstream(googleConfig(cfg), st, nil)
 
 	return disconnectUser(ctx, st, up, cfg.Args[0], stdout)
+}
+
+// googleConfig is the Google client of cfg, sending this build's User-Agent.
+func googleConfig(cfg config.Config) google.UpstreamConfig {
+	return google.UpstreamConfig{
+		ClientID:     cfg.GoogleClientID,
+		ClientSecret: cfg.GoogleClientSecret,
+		UserAgent:    userAgent(),
+	}
 }
 
 // revoker revokes a Google token.

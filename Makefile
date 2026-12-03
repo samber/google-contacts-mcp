@@ -1,7 +1,12 @@
 MODULES=$(shell go list -m)
+# VERSION is stamped into main.version: the latest tag, the commits since it
+# and -dirty for uncommitted changes; a bare commit hash when no tag exists.
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 
+# build compiles every package, then writes the stamped binary to dist/.
 build:
 	go build -v ./...
+	CGO_ENABLED=0 go build -ldflags "-X main.version=$(VERSION)" -o dist/google-contacts-mcp ./cmd/google-contacts-mcp
 
 plugin-openai:
 	mkdir -p dist

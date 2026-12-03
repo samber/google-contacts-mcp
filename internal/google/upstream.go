@@ -75,6 +75,9 @@ type UpstreamConfig struct {
 	PeopleBaseURL, RevokeURL            string
 	// OnPeopleCall observes every People API call; nil disables it.
 	OnPeopleCall CallHook
+	// UserAgent is sent on every call to Google: the binary and its version
+	// ("google-contacts-mcp/v1.2.3"), never a user. Empty keeps Go's default.
+	UserAgent string
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
 }
@@ -96,7 +99,8 @@ type Upstream struct {
 }
 
 // NewUpstream returns an Upstream. A nil httpClient gets a client with a
-// default timeout.
+// default timeout. With cfg.UserAgent set, the Upstream uses a copy of the
+// client that sends it; the caller's client is left as is.
 func NewUpstream(cfg UpstreamConfig, st *store.Store, httpClient *http.Client) *Upstream {
 	if cfg.Endpoint == (oauth2.Endpoint{}) {
 		cfg.Endpoint = googleoauth.Endpoint
@@ -112,6 +116,12 @@ func NewUpstream(cfg UpstreamConfig, st *store.Store, httpClient *http.Client) *
 
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+	}
+
+	if cfg.UserAgent != "" {
+		withUA := *httpClient
+		withUA.Transport = UserAgentTransport(httpClient.Transport, cfg.UserAgent)
+		httpClient = &withUA
 	}
 
 	if cfg.Logger == nil {

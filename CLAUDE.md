@@ -9,12 +9,12 @@
 
 ## Package map
 
-- `cmd/google-contacts-mcp`: subcommands `serve`, `genkey`, `rekey`, `disconnect`, `version`, listed once in `allCommands` (unknown-command message; a test checks `config.Usage` names each); wiring in `serve.go` (`authConfig`, `newApp`). `TestConformanceGC` runs the shared suite against that wiring, Google faked.
+- `cmd/google-contacts-mcp`: subcommands `serve`, `genkey`, `rekey`, `disconnect`, `version`, listed once in `allCommands` (unknown-command message; a test checks `config.Usage` names each); wiring in `serve.go` (`authConfig`, `newApp`). `version.go`: `main.version` from `-ldflags`, else the build info (module version, then the VCS revision), else `dev`; `userAgent()` (`google-contacts-mcp/<version>`) goes on every Google call. `TestConformanceGC` runs the shared suite against that wiring, Google faked.
 - `internal/brand`: the site's `tokens.css`, `favicon.svg` and Schibsted Grotesk font (OFL), embedded for the authorization pages; `Branding(siteURL)` returns them. Tests keep the copies byte-identical to `site/`.
 - `internal/config`: flags plus env vars named after the flags, per-command required values. `Usage` lists the subcommands (`commandsUsage`), the flags and the env-only secrets.
 - `internal/contacts`: contact model, People API mapping, enrich/merge rules, typed errors.
 - `internal/crypto`: rotatable AES-256-GCM keyring (`keyid:base64`).
-- `internal/google`: Google OAuth exchange, per-user token source, People API client.
+- `internal/google`: Google OAuth exchange, per-user token source, People API client. `UserAgentTransport` sets the User-Agent of every Google call, overriding the People client library's own.
 - `internal/googleauth`: Google sign-in behind `mcpauth` (`mcpauth.Upstream`): redirect with PKCE and nonce; ID token, contacts scope and `--allowed-domains` checks; user and Google token save.
   - Refusals render `templates/google_error.html` in the shared layout (`PageTemplates`, `UsePages`).
   - `googletest/`: fake Google (authorization page, token endpoint, signed ID tokens, contact groups) for tests only.
@@ -44,7 +44,7 @@ make test             # go test -race -v ./...
 
 Run `make plugin-openai` whenever anything in `plugin/openai/` changes, or a tool name, title or description changes. Bump `version` in `plugin/openai/.agent-plugin/plugin.json` first: OpenAI rejects a changed package with an old version. Then upload `dist/google-contacts-openai-plugin.zip` in the OpenAI portal.
 
-Other `make` targets: `build`, `coverage` (writes `cover.out`, `cover.html`), `bench`, `watch-test`, `tools`, `lint-fix`, `mcpauth-source`, `audit`, `outdated`, `weight`.
+Other `make` targets: `build` (compiles every package, then writes `dist/google-contacts-mcp` stamped with `git describe`), `coverage` (writes `cover.out`, `cover.html`), `bench`, `watch-test`, `tools`, `lint-fix`, `mcpauth-source`, `audit`, `outdated`, `weight`.
 
 ## CI and automation
 
