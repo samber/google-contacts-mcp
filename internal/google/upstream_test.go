@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -593,5 +594,130 @@ func TestNoRedirect_GoogleCallsNeverFollowed(t *testing.T) {
 
 	if n := elsewhere.Load(); n != 0 {
 		t.Errorf("redirect target got %d requests, want 0", n)
+	}
+}
+
+// testSecretBody is planted in Google's answers to prove it never reaches an error.
+const testSecretBody = "SECRET-BODY-eyJhbGciOiJIUzI1NiJ9" //nolint:gosec // G101: a fake token planted to prove it never leaks
+
+func TestTokenErrorsNeverContainBody(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]func(w http.ResponseWriter){
+		"invalid_client": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":"invalid_client","error_description":"`+testSecretBody+`"}`)
+		},
+		"invalid_request": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":"invalid_request","error_description":"`+testSecretBody+`"}`)
+		},
+		"plain 500": func(w http.ResponseWriter) {
+			http.Error(w, testSecretBody+" "+testRefreshToken, http.StatusInternalServerError)
+		},
+		"200 without access token": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"refresh_token":"`+testSecretBody+`"}`)
+		},
+	}
+
+	secrets := []string{testSecretBody, testRefreshToken, "client-secret", "code-secret", "verifier-secret"}
+
+	for name, answer := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			env := newTestEnv(t)
+			env.expireToken(t)
+			env.fake.override = func(w http.ResponseWriter, _ *http.Request, rt string) bool {
+				if rt != routeToken {
+					return false
+				}
+
+				answer(w)
+
+				return true
+			}
+
+			src := &userTokenSource{up: env.up, userID: env.userID, ctx: context.Background()}
+			_, refreshErr := src.Token()
+			_, exchangeErr := env.up.Exchange(context.Background(), "code-secret", "verifier-secret")
+
+			for _, err := range []error{refreshErr, exchangeErr} {
+				if err == nil {
+					t.Fatal("want error")
+				}
+
+				for _, s := range secrets {
+					if strings.Contains(err.Error(), s) {
+						t.Errorf("error %q leaks %q", err, s)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCanceledCallerDoesNotAbortSharedRefresh(t *testing.T) {
+	t.Parallel()
+
+	env := newTestEnv(t)
+	env.expireToken(t)
+	env.up.warmed.Store(env.userID, true)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+
+	var once sync.Once
+
+	env.fake.onToken = func() {
+		once.Do(func() { close(entered) })
+		<-release
+	}
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	errA := make(chan error, 1)
+
+	// A tool call builds its People client on the request context, so caller
+	// A's client carries ctxA.
+	pA, err := env.up.People(ctxA, env.userID)
+	if err != nil {
+		t.Fatalf("People: %v", err)
+	}
+
+	go func() {
+		_, err := pA.Search(ctxA, "ada", 10)
+		errA <- err
+	}()
+
+	<-entered
+
+	errB := make(chan error, 1)
+
+	go func() {
+		_, err := env.people(t).Search(context.Background(), "ada", 10)
+		errB <- err
+	}()
+
+	cancelA()
+	close(release)
+
+	if err := <-errA; !errors.Is(err, context.Canceled) {
+		t.Errorf("caller A err = %v, want context.Canceled", err)
+	}
+
+	if err := <-errB; err != nil {
+		t.Errorf("caller B err = %v, want the search to succeed", err)
+	}
+
+	tok, err := env.st.GoogleToken(context.Background(), env.userID)
+	if err != nil || tok.AccessToken != testAccessTokenNew {
+		t.Errorf("stored token = %+v, %v; want the refreshed access token", tok, err)
+	}
+
+	if n := env.fake.tokenHits.Load(); n != 1 {
+		t.Errorf("token requests = %d, want 1", n)
 	}
 }
