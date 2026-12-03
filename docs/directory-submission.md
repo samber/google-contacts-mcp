@@ -1,45 +1,61 @@
 # Directory submissions
 
-How the hosted instance, `https://mcp.google-contacts-mcp.samber.dev/mcp`, gets listed in two directories:
+The hosted instance is listed in two directories under the name **Google Contacts**. Its MCP endpoint is `https://mcp.google-contacts-mcp.samber.dev/mcp`.
 
 - Claude: Connectors Directory, submitted at [claude.ai/directory/manage](https://claude.ai/directory/manage) as an **MCP connector**.
 - ChatGPT and Codex: Plugins Directory, submitted at [platform.openai.com/plugins](https://platform.openai.com/plugins) as a ZIP package.
 
 Both submissions happen in the vendors' portals. This repository holds what the portals ask for.
 
+## Hosts
+
+| Host                                 | Serves                                                                                |
+| ------------------------------------ | ------------------------------------------------------------------------------------- |
+| `mcp.google-contacts-mcp.samber.dev` | `--base-url`: MCP endpoint, OAuth server, Google callback (`/oauth/google/callback`). |
+| `google-contacts-mcp.samber.dev`     | `--site-url`: website, privacy policy, terms. `GET /` on the MCP host redirects here. |
+
+The Google OAuth client's authorized redirect URI is `https://mcp.google-contacts-mcp.samber.dev/oauth/google/callback`. The consent screen's home page and privacy policy links must sit on an authorized domain: see [Google Cloud setup](self-hosting.md#google-cloud-setup).
+
 ## What the repository already provides
 
-| Requirement                                        | Where                                                                     |
-| -------------------------------------------------- | ------------------------------------------------------------------------- |
-| Remote HTTPS Streamable HTTP endpoint              | `POST /mcp`                                                               |
-| OAuth 2.1, PKCE, DCR, CIMD, private_key_jwt        | `internal/oauth`                                                          |
-| `title` on every tool                              | `internal/tools/handlers.go`                                              |
-| `readOnlyHint`, `destructiveHint`, `openWorldHint` | `internal/tools/handlers.go`, pinned by `TestToolAnnotations`             |
-| Privacy policy, terms, support contact             | `site/src/pages/privacy.astro`, `terms.astro`, `OPERATOR_EMAIL`           |
-| OpenAI domain verification                         | `--openai-apps-challenge`, served at `/.well-known/openai-apps-challenge` |
-| OpenAI plugin package                              | `plugin/openai/`, built by `make plugin-openai`                           |
+| Requirement                                                                                  | Where                                                                                                                          |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Remote HTTPS Streamable HTTP endpoint                                                        | `POST /mcp`                                                                                                                    |
+| OAuth 2.1 with PKCE, DCR and CIMD; client auth `none`, or `private_key_jwt` for CIMD clients | `internal/oauth`                                                                                                               |
+| `title` on every tool                                                                        | `internal/tools/handlers.go`                                                                                                   |
+| `readOnlyHint`, `destructiveHint`, `openWorldHint`                                           | `internal/tools/handlers.go`, pinned by `TestToolAnnotations`                                                                  |
+| Privacy policy, terms, support contact                                                       | `site/src/pages/privacy.astro`, `terms.astro`, `OPERATOR_EMAIL`; the package's `supportURL` is the GitHub issues page          |
+| OpenAI domain verification                                                                   | `--openai-apps-challenge`, served at `/.well-known/openai-apps-challenge`                                                      |
+| OpenAI plugin package                                                                        | `plugin/openai/`, built by `make plugin-openai`, pinned by `TestOpenAIPluginPackage` and `TestOpenAIPluginIconMatchesSiteIcon` |
+
+Four of the twelve tools only read (`readOnlyHint: true`). The eight others write (`readOnlyHint: false`); two of them, `delete_contact` and `delete_contact_group`, are destructive (`destructiveHint: true`). Every tool acts on the caller's own Google Contacts only (`openWorldHint: false`).
 
 ## Blockers before either review can pass
 
 1. **Google OAuth app must be verified.** In Testing mode only 100 listed test users can connect, and their grant expires after 7 days. See [self-hosting](self-hosting.md#google-cloud-setup). Reviewers and the public hit this wall first.
 2. **Reviewer account.** Both vendors need a Google account that holds sample contacts and needs no MFA prompt, SMS code or private network. Create a dedicated one. Add it to the test users until the app is verified. Enter its credentials only in the portals, never in this repository or the ZIP.
-3. **Demo video.** OpenAI asks for a recording URL that shows the test cases below.
-4. **Identity.** OpenAI requires a verified individual or business identity under the exact name it publishes. The package says `Samuel Berthe`.
+3. **Icon.** `plugin/openai/assets/icon.png` is a copy of `site/public/web-app-manifest-512x512.png` (the website icon, rendered by `site/scripts/icons.mjs`); copy it again whenever the logo changes, then bump `version`. `TestOpenAIPluginIconMatchesSiteIcon` fails while the two files differ.
+4. **Demo video.** OpenAI asks for a recording URL that shows the test cases below.
+5. **Identity.** OpenAI requires a verified individual or business identity under the exact name it publishes. The package says `Samuel Berthe`.
+
+## Name and trademark
+
+Both listings are named `Google Contacts`. Either review may flag that name as generic or as implying affiliation with Google. If so, rename it in `plugin/openai/.agent-plugin/plugin.json` (`displayName`, and bump `version`) and in the Claude portal.
 
 ## Claude connector
 
 Portal steps and the answers this project gives:
 
-| Step       | Answer                                                                                            |
-| ---------- | ------------------------------------------------------------------------------------------------- |
-| Connection | `https://mcp.google-contacts-mcp.samber.dev/mcp`, one URL for every user.                         |
-| Tools      | Synced from the server. All twelve tools carry a title and hints.                                 |
-| Listing    | Text below. Documentation URL: `https://google-contacts-mcp.samber.dev`. Privacy: `/privacy`.     |
-| Use cases  | Reads and writes. Users need a Google account with Google Contacts.                               |
-| Company    | Samuel Berthe, `https://github.com/samber`, contact `hello@samuel-berthe.fr`.                     |
-| Auth       | Required. OAuth 2.0 with CIMD (also private_key_jwt) and DCR: no client id in the portal.         |
-| Data       | First-party: the server calls Google's People API for the signed-in user. No health data. No ads. |
-| Test       | Run every tool in MCP Inspector and as a custom connector in Claude, then tick the box.           |
+| Step       | Answer                                                                                                                                                                                 |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Connection | `https://mcp.google-contacts-mcp.samber.dev/mcp`, one URL for every user.                                                                                                              |
+| Tools      | Synced from the server. All twelve tools carry a title and hints.                                                                                                                      |
+| Listing    | Text below. Documentation URL: `https://google-contacts-mcp.samber.dev`. Privacy: `/privacy`.                                                                                          |
+| Use cases  | Reads and writes. Users need a Google account with Google Contacts.                                                                                                                    |
+| Company    | Samuel Berthe, `https://github.com/samber`, contact `hello@samuel-berthe.fr`.                                                                                                          |
+| Auth       | Required. OAuth 2.0, server speaks CIMD and DCR (client auth `none`, or `private_key_jwt` for CIMD clients), so no client id is entered in the portal. Users then sign in with Google. |
+| Data       | First-party: the server calls Google's People API for the signed-in user. No health data. No ads.                                                                                      |
+| Test       | Run every tool in MCP Inspector and as a custom connector in Claude, then tick the box.                                                                                                |
 
 Listing text (limits: name 100, one-liner 200, description 2,000 characters):
 
@@ -51,6 +67,8 @@ Claude's OAuth callback is `https://claude.ai/api/mcp/auth_callback`. The server
 
 ## OpenAI plugin
 
+Auth mode: CIMD. `plugin/openai/.mcp.json` sets `"client": {"mode": "cimd"}` and `"baseScopes": ["contacts"]`, with no client id and no secret. ChatGPT then uses its stable client id `https://chatgpt.com/oauth/client.json` and authenticates its token requests with `private_key_jwt`. DCR stays enabled (`--enable-dcr`, default `true`): a community report says the plugin portal can reject CIMD-only servers. Ship a package in `cimd` mode only after the server with `private_key_jwt` support is deployed; against an older server, ChatGPT's sign-in may fail.
+
 1. Deploy with `OPENAI_APPS_CHALLENGE` unset. In the portal, create the plugin and copy its domain-verification token.
 2. Set `OPENAI_APPS_CHALLENGE=<token>`, redeploy, and check the body is exactly the token:
 
@@ -58,7 +76,7 @@ Claude's OAuth callback is `https://claude.ai/api/mcp/auth_callback`. The server
    curl -s https://mcp.google-contacts-mcp.samber.dev/.well-known/openai-apps-challenge
    ```
 
-3. Build the package and upload it:
+3. Bump `version` in `plugin/openai/.agent-plugin/plugin.json`, then build the package and upload it:
 
    ```sh
    make plugin-openai   # writes dist/google-contacts-openai-plugin.zip
@@ -66,9 +84,7 @@ Claude's OAuth callback is `https://claude.ai/api/mcp/auth_callback`. The server
 
 4. Fix validation findings, fill the review details, submit.
 
-Both listings are named `Google Contacts`. Either review may flag that name as generic or as implying affiliation with Google; rename it in `.agent-plugin/plugin.json` (bump `version`) and in the Claude portal if so.
-
-Package rules worth remembering: one remote MCP server, no `headers`, no credentials in the ZIP, no `.app.json`. The ZIP must use the Agent Plugins layout (`.agent-plugin/plugin.json`, `.mcp.json`, `assets/`): the portal rejects a root `plugin.json`, and shows "No MCPs connected" unless the manifest declares `"mcpServers": "./.mcp.json"`. The MCP URL cannot change through the update flow, so the host stays `mcp.google-contacts-mcp.samber.dev`. A change to the package needs a new `version` in `plugin/openai/.agent-plugin/plugin.json`.
+Package rules worth remembering: one remote MCP server, no `headers`, no credentials in the ZIP, no `.app.json`. The ZIP must use the Agent Plugins layout (`.agent-plugin/plugin.json`, `.mcp.json`, `assets/`): the portal rejects a root `plugin.json`, shows "No MCPs connected" unless the manifest declares `"mcpServers": "./.mcp.json"`, and refuses a `$schema` key in `.mcp.json` ("Extra inputs are not permitted"); `TestOpenAIPluginPackage` checks both. The MCP URL cannot change through the update flow, so the host stays `mcp.google-contacts-mcp.samber.dev`. A change to the package needs a new `version` in `plugin/openai/.agent-plugin/plugin.json`. A change to a tool name, title or description needs a new package too.
 
 `extensions.com.openai.publication.countries` is `[]`, which OpenAI documents as "no country restriction". Omitting the field does not mean the same: it keeps existing targeting. List uppercase country codes in `extensions.com.openai.publication.countries` of `.agent-plugin/plugin.json` to restrict availability. Projects with EU data residency cannot submit MCP plugins today.
 

@@ -15,9 +15,8 @@ import (
 	"testing"
 	"time"
 
-	josev3 "github.com/go-jose/go-jose/v3"
-	josev4 "github.com/go-jose/go-jose/v4"
-	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/go-jose/go-jose/v3"
+	"github.com/go-jose/go-jose/v3/jwt"
 
 	"github.com/samber/google-contacts-mcp/internal/store"
 )
@@ -55,7 +54,7 @@ func newPKJEnv(t *testing.T) *pkjEnv {
 
 	e.savePKJClient(&store.OAuthClient{
 		AuthMethod: store.AuthMethodPrivateKeyJWT, SigningAlg: algES256,
-		JWKS: &josev3.JSONWebKeySet{Keys: []josev3.JSONWebKey{pubKey(&key.PublicKey, "k1", algES256)}},
+		JWKS: &jose.JSONWebKeySet{Keys: []jose.JSONWebKey{pubKey(&key.PublicKey, "k1", algES256)}},
 	})
 
 	return &pkjEnv{env: e, key: key}
@@ -114,16 +113,16 @@ func goodClaims(t *testing.T, clientID string) map[string]any {
 }
 
 // signAssertion signs claims with key under alg and kid.
-func signAssertion(t *testing.T, alg josev4.SignatureAlgorithm, key any, kid string, claims map[string]any) string {
+func signAssertion(t *testing.T, alg jose.SignatureAlgorithm, key any, kid string, claims map[string]any) string {
 	t.Helper()
 
-	signer, err := josev4.NewSigner(josev4.SigningKey{Algorithm: alg, Key: key},
-		(&josev4.SignerOptions{}).WithType("JWT").WithHeader("kid", kid))
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: key},
+		(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kid))
 	if err != nil {
 		t.Fatalf("NewSigner: %v", err)
 	}
 
-	raw, err := jwt.Signed(signer).Claims(claims).Serialize()
+	raw, err := jwt.Signed(signer).Claims(claims).CompactSerialize()
 	if err != nil {
 		t.Fatalf("sign assertion: %v", err)
 	}
@@ -134,7 +133,7 @@ func signAssertion(t *testing.T, alg josev4.SignatureAlgorithm, key any, kid str
 // assertion returns a valid ES256 assertion signed by the client's key.
 func (e *pkjEnv) assertion() string {
 	e.t.Helper()
-	return signAssertion(e.t, josev4.ES256, e.key, "k1", goodClaims(e.t, pkjClientID))
+	return signAssertion(e.t, jose.ES256, e.key, "k1", goodClaims(e.t, pkjClientID))
 }
 
 func exchangeForm(clientID, code string, p pkce, assertion string) url.Values {
@@ -280,19 +279,19 @@ func TestPKJ_BadAssertionsRefused(t *testing.T) {
 	}{
 		{"signed by another key", func(t *testing.T, _ *pkjEnv) string {
 			t.Helper()
-			return signAssertion(t, josev4.ES256, other, "k1", goodClaims(t, pkjClientID))
+			return signAssertion(t, jose.ES256, other, "k1", goodClaims(t, pkjClientID))
 		}},
 		{"unknown kid", func(t *testing.T, e *pkjEnv) string {
 			t.Helper()
-			return signAssertion(t, josev4.ES256, e.key, "nope", goodClaims(t, pkjClientID))
+			return signAssertion(t, jose.ES256, e.key, "nope", goodClaims(t, pkjClientID))
 		}},
 		{"RS256 while ES256 is declared", func(t *testing.T, _ *pkjEnv) string {
 			t.Helper()
-			return signAssertion(t, josev4.RS256, rsaKey, "k1", goodClaims(t, pkjClientID))
+			return signAssertion(t, jose.RS256, rsaKey, "k1", goodClaims(t, pkjClientID))
 		}},
 		{"HS256 with a guessed secret", func(t *testing.T, _ *pkjEnv) string {
 			t.Helper()
-			return signAssertion(t, josev4.HS256, []byte("0123456789abcdef0123456789abcdef"), "k1", goodClaims(t, pkjClientID))
+			return signAssertion(t, jose.HS256, []byte("0123456789abcdef0123456789abcdef"), "k1", goodClaims(t, pkjClientID))
 		}},
 		{"alg none", func(t *testing.T, _ *pkjEnv) string {
 			t.Helper()
@@ -303,49 +302,49 @@ func TestPKJ_BadAssertionsRefused(t *testing.T) {
 			c := goodClaims(t, pkjClientID)
 			c["exp"] = time.Now().Add(-time.Minute).Unix()
 
-			return signAssertion(t, josev4.ES256, e.key, "k1", c)
+			return signAssertion(t, jose.ES256, e.key, "k1", c)
 		}},
 		{"exp too far ahead", func(t *testing.T, e *pkjEnv) string {
 			t.Helper()
 			c := goodClaims(t, pkjClientID)
 			c["exp"] = time.Now().Add(2 * time.Hour).Unix()
 
-			return signAssertion(t, josev4.ES256, e.key, "k1", c)
+			return signAssertion(t, jose.ES256, e.key, "k1", c)
 		}},
 		{"audience is the issuer", func(t *testing.T, e *pkjEnv) string {
 			t.Helper()
 			c := goodClaims(t, pkjClientID)
 			c["aud"] = testBaseURL
 
-			return signAssertion(t, josev4.ES256, e.key, "k1", c)
+			return signAssertion(t, jose.ES256, e.key, "k1", c)
 		}},
 		{"audience is another server", func(t *testing.T, e *pkjEnv) string {
 			t.Helper()
 			c := goodClaims(t, pkjClientID)
 			c["aud"] = "https://other.example.com/oauth/token"
 
-			return signAssertion(t, josev4.ES256, e.key, "k1", c)
+			return signAssertion(t, jose.ES256, e.key, "k1", c)
 		}},
 		{"iss is another client", func(t *testing.T, e *pkjEnv) string {
 			t.Helper()
 			c := goodClaims(t, pkjClientID)
 			c["iss"] = "https://evil.example.com/client.json"
 
-			return signAssertion(t, josev4.ES256, e.key, "k1", c)
+			return signAssertion(t, jose.ES256, e.key, "k1", c)
 		}},
 		{"sub is another client", func(t *testing.T, e *pkjEnv) string {
 			t.Helper()
 			c := goodClaims(t, pkjClientID)
 			c["sub"] = "https://evil.example.com/client.json"
 
-			return signAssertion(t, josev4.ES256, e.key, "k1", c)
+			return signAssertion(t, jose.ES256, e.key, "k1", c)
 		}},
 		{"no jti", func(t *testing.T, e *pkjEnv) string {
 			t.Helper()
 			c := goodClaims(t, pkjClientID)
 			delete(c, "jti")
 
-			return signAssertion(t, josev4.ES256, e.key, "k1", c)
+			return signAssertion(t, jose.ES256, e.key, "k1", c)
 		}},
 		{"garbage", func(*testing.T, *pkjEnv) string { return "not.a.jwt" }},
 	}
@@ -372,7 +371,7 @@ func TestPKJ_PublicClientSendingAssertionRefused(t *testing.T) {
 	key := newECKey(t, elliptic.P256())
 
 	form := exchangeForm(testClientID, e.authCode(p), p,
-		signAssertion(t, josev4.ES256, key, "k1", goodClaims(t, testClientID)))
+		signAssertion(t, jose.ES256, key, "k1", goodClaims(t, testClientID)))
 
 	status, tr := e.token(form)
 	if status == http.StatusOK || tr.AccessToken != "" || tr.Error != errInvalidClientCode {
@@ -421,7 +420,7 @@ func TestPKJ_JWKSURIAndRotation(t *testing.T) {
 	t.Parallel()
 
 	k1, k2 := newECKey(t, elliptic.P256()), newECKey(t, elliptic.P256())
-	served := atomic.Pointer[josev3.JSONWebKey]{}
+	served := atomic.Pointer[jose.JSONWebKey]{}
 	first := pubKey(&k1.PublicKey, "k1", algES256)
 	served.Store(&first)
 
@@ -448,7 +447,7 @@ func TestPKJ_JWKSURIAndRotation(t *testing.T) {
 	rotated := pubKey(&k2.PublicKey, "k2", algES256)
 	served.Store(&rotated)
 
-	k2Assertion := func() string { return signAssertion(t, josev4.ES256, k2, "k2", goodClaims(t, pkjClientID)) }
+	k2Assertion := func() string { return signAssertion(t, jose.ES256, k2, "k2", goodClaims(t, pkjClientID)) }
 
 	status, early := e.token(refreshForm(pkjClientID, tr.RefreshToken, k2Assertion()))
 	if status == http.StatusOK || early.AccessToken != "" {
@@ -487,7 +486,7 @@ func TestPKJ_JWKSURIOnPrivateAddressRefused(t *testing.T) {
 	})
 
 	p := newPKCE()
-	assertion := signAssertion(t, josev4.ES256, key, "k1", goodClaims(t, pkjClientID))
+	assertion := signAssertion(t, jose.ES256, key, "k1", goodClaims(t, pkjClientID))
 
 	status, tr := e.token(exchangeForm(pkjClientID, e.codeFor(pkjClientID, p), p, assertion))
 	if status == http.StatusOK || tr.AccessToken != "" {
@@ -516,7 +515,7 @@ func TestPrivateKeyJWT_KeyWithoutUse(t *testing.T) {
 			t.Parallel()
 
 			key := newECKey(t, elliptic.P256())
-			noUse := josev3.JSONWebKey{Key: &key.PublicKey, KeyID: "k1", Algorithm: algES256}
+			noUse := jose.JSONWebKey{Key: &key.PublicKey, KeyID: "k1", Algorithm: algES256}
 
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == keysPath {
@@ -545,7 +544,7 @@ func TestPrivateKeyJWT_KeyWithoutUse(t *testing.T) {
 
 			clientID := srv.URL + testDocPath
 			p := newPKCE()
-			assertion := signAssertion(t, josev4.ES256, key, "k1", goodClaims(t, clientID))
+			assertion := signAssertion(t, jose.ES256, key, "k1", goodClaims(t, clientID))
 
 			status, tr := e.token(exchangeForm(clientID, e.codeFor(clientID, p), p, assertion))
 			if status != http.StatusOK || tr.AccessToken == "" {
