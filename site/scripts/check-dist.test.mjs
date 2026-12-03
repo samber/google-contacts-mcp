@@ -63,3 +63,15 @@ test('the gate fails when the Go tools directory is missing instead of skipping 
   assert.equal(result.status, 1);
   assert.match(result.stderr, /internal\/tools/);
 });
+
+test('the gate rejects a title longer than 60 characters', () => {
+  const result = runGate({ mutate: (html) => html.replace(/<title>[^<]*<\/title>/, `<title>${'Long title '.repeat(6)}</title>`) });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /title is \d+ characters/);
+});
+
+test('the gate rejects a meta description shorter than 70 characters', () => {
+  const result = runGate({ mutate: (html) => html.replace(/(<meta\s+name="description"\s+content=")[^"]*"/, '$1Too short."') });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /meta description is \d+ characters/);
+});
