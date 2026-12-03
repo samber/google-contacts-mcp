@@ -194,7 +194,7 @@ func newFlagSet(getenv func(string) string, r *raw) (*flag.FlagSet, error) {
 	return fs, errors.Join(errs...)
 }
 
-// Usage writes the flag list and env-only secrets to w.
+// Usage writes the subcommands, the flag list and the env-only secrets to w.
 func Usage(w io.Writer) {
 	fs, err := newFlagSet(func(string) string { return "" }, &raw{})
 	if err != nil {
@@ -202,12 +202,17 @@ func Usage(w io.Writer) {
 		return
 	}
 
+	_, _ = fmt.Fprintf(w, "Commands: %s\n\n", commandsUsage)
+
 	fs.SetOutput(w)
 	fs.PrintDefaults()
 
 	_, _ = fmt.Fprint(w, "\nEvery flag also reads an env var named after it in upper snake case (--db-path: DB_PATH); the flag wins.\n")
 	_, _ = fmt.Fprintf(w, "Env only (required): %s, %s\n", envGoogleClientSecret, envEncryptionKeys)
 }
+
+// commandsUsage lists every subcommand with its arguments, for Usage.
+const commandsUsage = "serve (default), genkey, rekey, disconnect <email|google-sub>, version"
 
 // Subcommands that read configuration. genkey and version need none.
 const (

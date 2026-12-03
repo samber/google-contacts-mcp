@@ -9,9 +9,9 @@
 
 ## Package map
 
-- `cmd/google-contacts-mcp`: subcommands `serve`, `genkey`, `rekey`, `disconnect`, `version`; wiring in `serve.go` (`authConfig`, `newApp`). `TestConformanceGC` runs the shared suite against that wiring, Google faked.
+- `cmd/google-contacts-mcp`: subcommands `serve`, `genkey`, `rekey`, `disconnect`, `version`, listed once in `allCommands` (unknown-command message; a test checks `config.Usage` names each); wiring in `serve.go` (`authConfig`, `newApp`). `TestConformanceGC` runs the shared suite against that wiring, Google faked.
 - `internal/brand`: the site's `tokens.css`, `favicon.svg` and Schibsted Grotesk font (OFL), embedded for the authorization pages; `Branding(siteURL)` returns them. Tests keep the copies byte-identical to `site/`.
-- `internal/config`: flags plus env vars named after the flags, per-command required values.
+- `internal/config`: flags plus env vars named after the flags, per-command required values. `Usage` lists the subcommands (`commandsUsage`), the flags and the env-only secrets.
 - `internal/contacts`: contact model, People API mapping, enrich/merge rules, typed errors.
 - `internal/crypto`: rotatable AES-256-GCM keyring (`keyid:base64`).
 - `internal/google`: Google OAuth exchange, per-user token source, People API client.

@@ -664,3 +664,23 @@ func TestLoad_EncryptionKeysTrimmed(t *testing.T) {
 		t.Errorf("whitespace-only keys: err = %v, want %q", err, want)
 	}
 }
+
+// TestUsage_ListsCommandsAndEnvRule checks that the help lists every
+// subcommand with its argument, and the env var rule in the wording shared by
+// the MCP servers of this family.
+func TestUsage_ListsCommandsAndEnvRule(t *testing.T) {
+	t.Parallel()
+
+	var sb strings.Builder
+
+	Usage(&sb)
+
+	for _, want := range []string{
+		"serve (default)", "genkey", "rekey", "disconnect <email|google-sub>", "version",
+		"Every flag also reads an env var named after it in upper snake case (--db-path: DB_PATH); the flag wins.",
+	} {
+		if !strings.Contains(sb.String(), want) {
+			t.Errorf("Usage lacks %q:\n%s", want, sb.String())
+		}
+	}
+}

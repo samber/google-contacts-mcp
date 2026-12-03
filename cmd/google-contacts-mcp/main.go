@@ -32,6 +32,9 @@ const (
 	reasonCLI = "cli"
 )
 
+// allCommands lists every subcommand, for the unknown-command message.
+var allCommands = []string{config.CmdServe, cmdGenkey, config.CmdRekey, config.CmdDisconnect, cmdVersion}
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
 }
@@ -52,8 +55,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	case config.CmdServe, config.CmdRekey, config.CmdDisconnect:
 		return runConfigured(cmd, args, getenv, stdout, stderr)
 	default:
-		_, _ = fmt.Fprintf(stderr, "unknown command %q (want %s, %s, %s, %s or %s)\n",
-			cmd, config.CmdServe, cmdGenkey, config.CmdRekey, config.CmdDisconnect, cmdVersion)
+		_, _ = fmt.Fprintf(stderr, "unknown command %q (want %s)\n", cmd, strings.Join(allCommands, ", "))
 
 		return exitFailure
 	}
