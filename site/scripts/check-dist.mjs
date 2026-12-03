@@ -55,6 +55,9 @@ const ALLOWED_HOSTS = new Set([
   'analytics.ahrefs.com',
 ]);
 
+// Branding rule: the name Google is descriptive only, never an endorsement claim.
+const NOT_AFFILIATED_SENTENCE = 'not affiliated with or endorsed by Google';
+
 // Google requires this exact sentence in the privacy policy of apps that use its APIs.
 const LIMITED_USE_SENTENCE =
   "This service's use and transfer of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements.";
@@ -242,9 +245,15 @@ if (existsSync(`${DIST}privacy.html`)) {
     'hosting provider',
     'outside the European Union',
     'portable',
+    NOT_AFFILIATED_SENTENCE,
   ]) {
     if (!privacy.includes(phrase)) fail(`privacy.html: missing the statement "${phrase}"`);
   }
+}
+
+// The footer carries the branding sentence on every page; the home page stands for them all.
+if (existsSync(`${DIST}index.html`) && !visibleText(read('index.html')).includes(NOT_AFFILIATED_SENTENCE)) {
+  fail(`index.html: the sentence "${NOT_AFFILIATED_SENTENCE}" is missing`);
 }
 
 // Example data must be obviously fictional: a LinkedIn handle that could be a real person is not allowed.
