@@ -73,8 +73,9 @@ func PageTemplates() fs.FS {
 // published keys, fetched with userAgent as the User-Agent.
 func NewIDTokenVerifier(clientID, userAgent string) *oidc.IDTokenVerifier {
 	ctx := oidc.ClientContext(context.Background(), &http.Client{
-		Timeout:   jwksFetchTimeout,
-		Transport: google.UserAgentTransport(nil, userAgent),
+		Timeout:       jwksFetchTimeout,
+		Transport:     google.UserAgentTransport(nil, userAgent),
+		CheckRedirect: google.NoRedirect,
 	})
 
 	return oidc.NewVerifier(googleIssuer, oidc.NewRemoteKeySet(ctx, googleJWKSURL), &oidc.Config{ClientID: clientID})

@@ -14,7 +14,7 @@
 - `internal/config`: flags plus env vars named after the flags, per-command required values. `Usage` lists the subcommands (`commandsUsage`), the flags and the env-only secrets.
 - `internal/contacts`: contact model, People API mapping, enrich/merge rules, typed errors.
 - `internal/crypto`: rotatable AES-256-GCM keyring (`keyid:base64`).
-- `internal/google`: Google OAuth exchange, per-user token source, People API client. `UserAgentTransport` sets the User-Agent of every Google call, overriding the People client library's own.
+- `internal/google`: Google OAuth exchange, per-user token source, People API client. `UserAgentTransport` sets the User-Agent of every Google call, overriding the People client library's own. Every Google client refuses redirects (`NoRedirect`): a 3xx fails like any non-2xx answer, so the bearer or client secret never reaches another host.
 - `internal/googleauth`: Google sign-in behind `mcpauth` (`mcpauth.Upstream`): redirect with PKCE and nonce; ID token, contacts scope and `--allowed-domains` checks; user and Google token save.
   - Refusals render `templates/google_error.html` in the shared layout (`PageTemplates`, `UsePages`).
   - `googletest/`: fake Google (authorization page, token endpoint, signed ID tokens, contact groups) for tests only.

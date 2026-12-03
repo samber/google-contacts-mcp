@@ -99,8 +99,9 @@ type Upstream struct {
 }
 
 // NewUpstream returns an Upstream. A nil httpClient gets a client with a
-// default timeout. With cfg.UserAgent set, the Upstream uses a copy of the
-// client that sends it; the caller's client is left as is.
+// default timeout. The Upstream uses a copy of the client that never follows
+// redirects and, with cfg.UserAgent set, sends it; the caller's client is
+// left as is.
 func NewUpstream(cfg UpstreamConfig, st *store.Store, httpClient *http.Client) *Upstream {
 	if cfg.Endpoint == (oauth2.Endpoint{}) {
 		cfg.Endpoint = googleoauth.Endpoint
@@ -118,11 +119,17 @@ func NewUpstream(cfg UpstreamConfig, st *store.Store, httpClient *http.Client) *
 		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
 	}
 
+	own := *httpClient
+	// A redirect answer comes back as is and fails as any non-2xx answer:
+	// oauth2.Transport would put the user's bearer on the next hop, and a 307
+	// from the token endpoint would resend the client secret.
+	own.CheckRedirect = NoRedirect
+
 	if cfg.UserAgent != "" {
-		withUA := *httpClient
-		withUA.Transport = UserAgentTransport(httpClient.Transport, cfg.UserAgent)
-		httpClient = &withUA
+		own.Transport = UserAgentTransport(httpClient.Transport, cfg.UserAgent)
 	}
+
+	httpClient = &own
 
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -214,8 +221,9 @@ func (u *Upstream) People(ctx context.Context, userID string) (contacts.People, 
 	}
 
 	client := &http.Client{
-		Transport: &oauth2.Transport{Source: src, Base: base},
-		Timeout:   u.http.Timeout,
+		Transport:     &oauth2.Transport{Source: src, Base: base},
+		CheckRedirect: u.http.CheckRedirect,
+		Timeout:       u.http.Timeout,
 	}
 
 	svc, err := people.NewService(ctx, option.WithEndpoint(u.peopleURL), option.WithHTTPClient(client))

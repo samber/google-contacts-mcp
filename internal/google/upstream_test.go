@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -545,7 +546,52 @@ func TestNewUpstream_KeepsCallerClient(t *testing.T) {
 	base := &http.Client{Timeout: time.Second}
 	NewUpstream(UpstreamConfig{UserAgent: testUserAgent}, nil, base)
 
-	if base.Transport != nil {
-		t.Errorf("caller's Transport = %T, want it unchanged (nil)", base.Transport)
+	if base.Transport != nil || base.CheckRedirect != nil {
+		t.Errorf("caller's client = %+v, want it unchanged", base)
+	}
+}
+
+// TestNoRedirect_GoogleCallsNeverFollowed checks that a redirect from any
+// Google endpoint comes back as an error and is never followed: oauth2 would
+// put the bearer on the next hop, and a 307 would resend the client secret.
+func TestNoRedirect_GoogleCallsNeverFollowed(t *testing.T) {
+	t.Parallel()
+
+	var elsewhere atomic.Int32
+
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhere.Add(1)
+
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("redirect target got an Authorization header")
+		}
+
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(other.Close)
+
+	ctx := context.Background()
+	env := newTestEnv(t)
+	env.fake.override = func(w http.ResponseWriter, _ *http.Request, _ string) bool {
+		w.Header().Set("Location", other.URL+"/elsewhere")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+
+		return true
+	}
+
+	if _, err := env.people(t).Search(ctx, "ada", 10); err == nil {
+		t.Error("Search through a redirect: err = nil, want an error")
+	}
+
+	if _, err := env.up.Exchange(ctx, "code-1", "verifier-1"); err == nil {
+		t.Error("Exchange through a redirect: err = nil, want an error")
+	}
+
+	if err := env.up.Revoke(ctx, testRefreshToken); err == nil {
+		t.Error("Revoke through a redirect: err = nil, want an error")
+	}
+
+	if n := elsewhere.Load(); n != 0 {
+		t.Errorf("redirect target got %d requests, want 0", n)
 	}
 }

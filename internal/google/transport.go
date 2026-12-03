@@ -30,3 +30,9 @@ func (t *userAgentTransport) RoundTrip(req *http.Request) (*http.Response, error
 
 	return t.base.RoundTrip(out)
 }
+
+// NoRedirect is an http.Client CheckRedirect that never follows a redirect:
+// the client returns the 3xx answer itself, which callers treat as an error.
+func NoRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
