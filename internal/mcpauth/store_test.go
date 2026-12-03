@@ -851,10 +851,10 @@ func wantOpenTxRefusalLogged(t *testing.T, logs *bytes.Buffer) {
 	t.Fatalf("logs = %s, want an error record of a statement refused inside the open token transaction", logs.String())
 }
 
-// TestStore_StatementsInOpenTxFailFast pins that each statement on the
-// database fails at once with errOutsideOpenTx when ctx carries fosite's
-// transaction, instead of waiting for the one connection that transaction
-// holds.
+// TestStore_StatementsInOpenTxFailFast pins that each client, assertion and
+// dashboard statement, which runs on the database, fails at once with
+// errOutsideOpenTx when ctx carries fosite's transaction, instead of waiting
+// for the one connection that transaction holds.
 func TestStore_StatementsInOpenTxFailFast(t *testing.T) {
 	t.Parallel()
 

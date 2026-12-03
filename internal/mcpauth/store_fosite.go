@@ -710,10 +710,11 @@ type sqlConn interface {
 // conn returns the transaction BeginTX opened for ctx, else the database.
 // Every token, code and grant statement runs through it: on a one-connection
 // pool, a statement outside the open transaction would wait for it forever.
-// The client lookup getToken reaches (ClientResolver, then ClientByID) and
-// the other client and assertion statements run on the database through
-// outsideTx: fosite v0.49 calls none of them inside its transaction, and
-// outsideTx refuses one there with errOutsideOpenTx instead of blocking.
+// The client lookup getToken reaches (ClientResolver, then ClientByID), the
+// other client and assertion statements and the dashboard statements run on
+// the database through outsideTx: none belongs inside fosite's transaction
+// (fosite v0.49 calls none there), and outsideTx refuses one there with
+// errOutsideOpenTx instead of blocking.
 func (s *Store) conn(ctx context.Context) sqlConn {
 	if tx, ok := ctx.Value(txKey{}).(*sql.Tx); ok {
 		return tx
@@ -722,9 +723,9 @@ func (s *Store) conn(ctx context.Context) sqlConn {
 	return s.db
 }
 
-// outsideTx returns the database for a client or assertion statement, or
-// errOutsideOpenTx when ctx carries the transaction BeginTX opened: fosite
-// v0.49 never makes these calls inside it, and one there would block on the
+// outsideTx returns the database for a client, assertion or dashboard
+// statement, or errOutsideOpenTx when ctx carries the transaction BeginTX
+// opened: none belongs inside it, and one there would block on the
 // connection the transaction holds.
 func (s *Store) outsideTx(ctx context.Context) (*sql.DB, error) {
 	if _, ok := ctx.Value(txKey{}).(*sql.Tx); ok {
