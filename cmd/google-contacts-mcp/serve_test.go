@@ -224,7 +224,13 @@ func TestRunServe_ListenErrorFails(t *testing.T) {
 func TestNewHTTPServer_Timeouts(t *testing.T) {
 	t.Parallel()
 
-	srv := newHTTPServer(":0", http.NotFoundHandler(), slog.Default())
+	requests := t.Context()
+
+	srv := newHTTPServer(requests, ":0", http.NotFoundHandler(), slog.Default())
+	if got := srv.BaseContext(nil); got != requests {
+		t.Error("request contexts do not derive from the requests context")
+	}
+
 	if srv.ReadTimeout != readTimeout || srv.ReadHeaderTimeout != readHeaderTimeout || srv.IdleTimeout != idleTimeout {
 		t.Errorf("timeouts = read %v, header %v, idle %v", srv.ReadTimeout, srv.ReadHeaderTimeout, srv.IdleTimeout)
 	}

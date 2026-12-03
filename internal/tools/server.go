@@ -124,6 +124,9 @@ type Deps struct {
 	Logger *slog.Logger
 	// Metrics records tool calls and rate-limit refusals; nil disables them.
 	Metrics *obs.Metrics
+	// Stopping is closed when the server starts shutting down: open
+	// subscriptions/listen streams end then. nil (nullable) never ends them.
+	Stopping <-chan struct{}
 }
 
 func (d Deps) logger() *slog.Logger {
@@ -159,13 +162,17 @@ func NewServer(deps Deps) *mcp.Server {
 
 // NewHandler returns the /mcp handler: bearer check, then a stateless
 // Streamable HTTP handler sharing one server across requests, which serves
-// POST only.
+// POST only. With deps.Stopping set, listen streams end when it closes.
 func NewHandler(deps Deps) http.Handler {
 	srv := NewServer(deps)
-	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
+
+	var h http.Handler = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless: true,
 		Logger:    deps.logger(),
 	})
+	if deps.Stopping != nil {
+		h = endStreamsWhenStopping(h, deps.Stopping)
+	}
 
 	return auth.RequireBearerToken(deps.Verifier, &auth.RequireBearerTokenOptions{
 		ResourceMetadataURL: deps.ResourceMetadataURL,

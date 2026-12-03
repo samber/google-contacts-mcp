@@ -55,13 +55,17 @@ const (
 	readTimeout = 30 * time.Second
 	// idleTimeout closes idle keep-alive connections that PaaS routers leave open.
 	idleTimeout = 120 * time.Second
-	// shutdownTimeout drains in-flight requests on SIGINT/SIGTERM; a tool call
-	// rarely exceeds a few seconds of Google latency.
-	shutdownTimeout = 15 * time.Second
+	// shutdownTimeout bounds the whole stop after SIGINT or SIGTERM: requests
+	// in flight finish within it, the ones still running at its end are
+	// cancelled, and background work gets what is left. A tool call rarely
+	// takes more than a few seconds of Google latency.
+	shutdownTimeout = time.Minute
 )
 
-// runServe runs the HTTP server until ctx is done, then drains requests,
-// stops the background jobs and closes the store. Logs go to stdout as JSON.
+// runServe runs the HTTP server until ctx is done, then stops within
+// shutdownTimeout: listen streams end at once, requests in flight finish or
+// are cancelled at the deadline, background jobs end, and the store closes
+// last. Logs go to stdout as JSON.
 func runServe(ctx context.Context, cfg config.Config, stdout io.Writer) (err error) {
 	log := slog.New(slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	slog.SetDefault(log)
@@ -93,6 +97,14 @@ func runServe(ctx context.Context, cfg config.Config, stdout io.Writer) (err err
 
 	authStore := st.AuthStore(time.Now)
 
+	// Request contexts derive from requests, not ctx, so a signal never cuts
+	// a tool call short; stopServers cancels it at the shutdown deadline.
+	requests, cancelRequests := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelRequests()
+
+	// stopping closes when shutdown starts and ends the MCP listen streams.
+	stopping := make(chan struct{})
+
 	a, err := newApp(appDeps{
 		cfg:            cfg,
 		auth:           authConfig(cfg, kr, log, metrics),
@@ -103,14 +115,15 @@ func runServe(ctx context.Context, cfg config.Config, stdout io.Writer) (err err
 		log:            log,
 		metrics:        metrics,
 		metricsHandler: metricsHandler,
+		stopping:       stopping,
 	})
 	if err != nil {
 		return err
 	}
 
-	servers := []*http.Server{newHTTPServer(cfg.Listen, a.handler, log)}
+	servers := []*http.Server{newHTTPServer(requests, cfg.Listen, a.handler, log)}
 	if cfg.Metrics && cfg.MetricsListen != "" {
-		servers = append(servers, newHTTPServer(cfg.MetricsListen, web.NewMetricsHandler(cfg, metricsHandler), log))
+		servers = append(servers, newHTTPServer(requests, cfg.MetricsListen, web.NewMetricsHandler(cfg, metricsHandler), log))
 	}
 
 	listeners, err := listenAll(ctx, servers)
@@ -127,8 +140,17 @@ func runServe(ctx context.Context, cfg config.Config, stdout io.Writer) (err err
 
 	runErr := serveUntilDone(ctx, log, servers, listeners)
 
+	deadline := time.Now().Add(shutdownTimeout)
+
+	close(stopping)
+
+	runErr = errors.Join(runErr, stopServers(log, servers, deadline, cancelRequests))
+
 	stopBackground()
-	bg.Wait()
+
+	if !waitUntil(&bg, deadline) {
+		log.WarnContext(ctx, "background jobs still running at the shutdown deadline")
+	}
 
 	return runErr
 }
@@ -177,6 +199,9 @@ type appDeps struct {
 	// metricsHandler serves Prometheus on the main listener; nil (nullable)
 	// when metrics are off.
 	metricsHandler http.Handler
+	// stopping closes when shutdown starts; nil (nullable) keeps the MCP
+	// listen streams open until their clients leave.
+	stopping <-chan struct{}
 }
 
 // app is the main listener's handler and the parts runServe drives beside it.
@@ -221,6 +246,7 @@ func newApp(d appDeps) (*app, error) {
 		Version:             buildVersion(),
 		Logger:              d.log,
 		Metrics:             d.metrics,
+		Stopping:            d.stopping,
 	})
 
 	return &app{handler: web.New(d.cfg, authSrv, mcpHandler, d.metricsHandler), google: up, limiter: lim}, nil
@@ -245,7 +271,7 @@ func listenAll(ctx context.Context, servers []*http.Server) ([]net.Listener, err
 }
 
 // serveUntilDone serves every listener until ctx is done or one server fails,
-// then drains all servers. It returns the serve failure and any shutdown errors.
+// and returns the serve failure. The servers keep running: stopServers stops them.
 func serveUntilDone(ctx context.Context, log *slog.Logger, servers []*http.Server, listeners []net.Listener) error {
 	serveErr := make(chan error, len(servers))
 
@@ -258,28 +284,80 @@ func serveUntilDone(ctx context.Context, log *slog.Logger, servers []*http.Serve
 		}()
 	}
 
-	var runErr error
-
 	select {
 	case <-ctx.Done():
 		log.InfoContext(ctx, "shutting down")
-	case runErr = <-serveErr:
+		return nil
+	case err := <-serveErr:
+		return err
 	}
-
-	// ctx is already done here; the drain needs its own deadline.
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
-	defer cancel()
-
-	for _, srv := range servers {
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			runErr = errors.Join(runErr, fmt.Errorf("shutdown %s: %w", srv.Addr, err))
-		}
-	}
-
-	return runErr
 }
 
-func newHTTPServer(addr string, h http.Handler, log *slog.Logger) *http.Server {
+// stopServers stops every server by deadline. They stop accepting
+// connections at once and let the requests in flight finish; at the
+// deadline, cancelRequests cancels the ones still running and their
+// connections close. It returns the shutdown errors, the deadline included.
+func stopServers(log *slog.Logger, servers []*http.Server, deadline time.Time, cancelRequests context.CancelFunc) error {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+
+	errs := make([]error, len(servers))
+
+	// In parallel, so every listener closes at once and all share one deadline.
+	var wg sync.WaitGroup
+	for i, srv := range servers {
+		wg.Go(func() { errs[i] = stopServer(ctx, log, srv, cancelRequests) })
+	}
+
+	wg.Wait()
+
+	return errors.Join(errs...)
+}
+
+// stopServer drains srv until ctx is done, then cancels the requests still
+// running and closes their connections.
+func stopServer(ctx context.Context, log *slog.Logger, srv *http.Server, cancelRequests context.CancelFunc) error {
+	err := srv.Shutdown(ctx)
+	if err == nil {
+		return nil
+	}
+
+	log.WarnContext(ctx, "shutdown deadline reached, cancelling the requests still running",
+		slog.String("addr", srv.Addr), slog.String("error", err.Error()))
+	cancelRequests()
+
+	// Shutdown already closed the listeners: closing one again is no failure.
+	closeErr := srv.Close()
+	if errors.Is(closeErr, net.ErrClosed) {
+		closeErr = nil
+	}
+
+	return errors.Join(fmt.Errorf("shutdown %s: %w", srv.Addr, err), closeErr)
+}
+
+// waitUntil waits for wg until deadline and reports whether it finished.
+func waitUntil(wg *sync.WaitGroup, deadline time.Time) bool {
+	done := make(chan struct{})
+
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// newHTTPServer returns a server for h on addr whose request contexts derive
+// from requests, so cancelling it cancels every request still running.
+func newHTTPServer(requests context.Context, addr string, h http.Handler, log *slog.Logger) *http.Server {
 	return &http.Server{
 		Addr:              addr,
 		Handler:           h,
@@ -287,6 +365,7 @@ func newHTTPServer(addr string, h http.Handler, log *slog.Logger) *http.Server {
 		ReadTimeout:       readTimeout,
 		IdleTimeout:       idleTimeout,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		BaseContext:       func(net.Listener) context.Context { return requests },
 	}
 }
 
