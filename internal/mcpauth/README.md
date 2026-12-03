@@ -64,13 +64,13 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](https://gi
 
 ## App-side contract
 
+- Run the app's unknown-migration check first, before `Migrate`. Its known versions are the app's own names and the `mcpauth/NNN_*.sql` names of `Migrations`, so a database migrated by a newer binary is refused before any `auth_` table or `mcpauth/` version is written.
 - Run `Migrate` (or the files of `Migrations`) before the app's own migrations.
-- Add the `mcpauth/NNN_*.sql` names of `Migrations` to the app's unknown-migration guard, so a database migrated by a newer binary is refused.
 - Call `Store.DeleteUserRows` inside the app's user-deletion transaction.
 - Run `Store.DeleteExpired` hourly and `Store.PurgeUnusedClients` daily.
 - Never hold an app transaction across a call into the package: both share the one-connection pool, so it deadlocks. `DeleteUserRows` takes the caller's transaction by design.
 - `Pending` app data (`Pending.SetAppData`) is stored unencrypted in `auth_pending`. Never park a long-lived secret in it: no upstream token, client secret or key.
-- One exception: values made for this one sign-in toward the upstream, such as the PKCE verifier and the OpenID Connect nonce sent to it. The sign-in uses them for 10 minutes at most: the callback deletes the row, and `Store.DeleteExpired` removes an abandoned one. A PKCE verifier is useless without the authorization code, which the upstream sends only to the user's browser.
+- One exception: values made for this one sign-in toward the upstream, such as the PKCE verifier and the OpenID Connect nonce sent to it. The sign-in uses them for 10 minutes at most: the callback, or `Server.Resume` after an app step, deletes the row, and `Store.DeleteExpired` removes an abandoned one. A PKCE verifier is useless without the authorization code, which the upstream sends only to the user's browser.
 
 ## Conformance
 
