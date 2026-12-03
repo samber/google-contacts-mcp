@@ -81,12 +81,12 @@ The package lives at `internal/mcpauth/` (subpackages left to the builder). It p
 - Authorization: the size caps, redirect rules, PKCE, CSRF cookie, pending sign-ins, RFC 9207 `iss`, consent page.
 - Consent and error pages: one set of templates styled from each product's landing page (see "Consent and error pages" below).
 - Tokens: token and revoke endpoints, refresh rotation, the `/mcp` audience, the bearer verifier and user id lookup used on `/mcp`.
-- Storage: its own tables, prefixed `auth_`, created by its own migrations on the app's `*sql.DB`; expired-row cleanup; a call that deletes every auth row of one user.
+- Storage: its own tables, prefixed `auth_`, created by its own migrations on the app's `*sql.DB`; expired-row cleanup; a call that deletes every auth row of one user; for app dashboards, a list of one user's clients with first and last use, and a call that revokes one user's tokens for one client.
 - Observability: structured logs with error classes; metrics registered under the app's namespace (client auth results, key-set fetches, refused documents).
 
 Each app supplies a small interface:
 
-- Upstream sign-in: start (redirect to Google, Trakt or Tesla) and finish (callback). Finish returns either the app's user id, or an app step to run before the code is issued: TS's e-mail form, shown after the Tesla callback when a first sign-in has no usable e-mail. The package keeps the pending sign-in open, stores the app's data in it, and lets the app resume it with the user id once the step is done.
+- Upstream sign-in: start (redirect to Google, Trakt or Tesla) and finish (callback). Finish returns either the app's user id, or an app step to run before the code is issued (for example a form shown after the upstream callback). The package keeps the pending sign-in open, stores the app's data in it, and lets the app resume it with the user id once the step is done.
 - Non-MCP sign-ins through the same upstream callback: pending sign-ins carry a kind, and a sign-in that is not for an MCP client (TS's website sign-in at `/web/login`) is handed back to the app at the callback. Tesla keeps one registered redirect URI.
 - Product config: scope string, branding, refresh token lifetime (180 days for GC and TR, 90 days for TS, Tesla's grant lifetime).
 - Hooks: user deleted, metrics recorder.

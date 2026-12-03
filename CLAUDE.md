@@ -20,7 +20,7 @@
   - `googletest/`: fake Google (authorization page, token endpoint, signed ID tokens, contact groups) for tests only.
 - `internal/jobs`: per-minute flush of batched `last_seen_at` (`TouchUser` only writes memory; `Store.Close` flushes too), hourly `mcpauth` expired-row cleanup, daily 180-day inactive-user purge (guarded against reconnects), `mcpauth` purge of clients unused 180 days or never used after 24 h.
 - `internal/limits`: per-user read/write token buckets, per-user write lock.
-- `internal/mcpauth`: shared OAuth authorization server package, canonical copy: metadata, CIMD, DCR, consent, upstream callback, token, revoke, bearer verifier. Reference: `internal/mcpauth/README.md`.
+- `internal/mcpauth`: shared OAuth authorization server package, canonical copy: metadata, CIMD, DCR, consent, upstream callback, token, revoke, bearer verifier, per-user client list and revoke for app dashboards (`UserClients`, `RevokeUserClient`). Reference: `internal/mcpauth/README.md`.
   - Copied byte-identical (import prefix aside) into trakt-mcp and car-mcp. `SOURCE` records the tree hash; `TestTreeMatchesSource` fails on a local edit.
 - `internal/obs`: Prometheus metrics, per-call tool logging. `Metrics.Auth()` maps `mcpauth.Metrics`; every metric and label value is listed in `docs/self-hosting.md`.
 - `internal/store`: SQLite store, embedded migrations, users and encrypted Google tokens. `AuthStore` opens the `mcpauth` store on the same database.
