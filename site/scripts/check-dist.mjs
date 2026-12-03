@@ -313,6 +313,13 @@ if (!existsSync(`${DIST}llms.txt`)) {
     if (!llms.includes(link)) fail(`llms.txt does not link ${link}`);
   }
 }
+// IndexNow: search engines fetch the key file at the site root and compare it with the key a ping carries.
+const keyFiles = readdirSync(DIST).filter((name) => /^[0-9a-f]{32}\.txt$/.test(name));
+if (keyFiles.length !== 1) {
+  fail(keyFiles.length === 0 ? 'IndexNow key file is missing' : `IndexNow key files: want one, found ${keyFiles.join(', ')}`);
+} else if (read(keyFiles[0]).trim() !== keyFiles[0].replace(/\.txt$/, '')) {
+  fail(`IndexNow key file ${keyFiles[0]} holds another key`);
+}
 // public/og.png is the original that scripts/og.mjs renders; pages reference the optimized copy.
 const OG_IMAGE_URL = `${SITE_URL}/og-optimized.png`;
 if (!existsSync(`${DIST}og.png`)) fail('og.png is missing');
