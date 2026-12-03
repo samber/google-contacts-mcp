@@ -42,6 +42,7 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](https://gi
 - Each refresh rotates and stores the new pair in one transaction (the store implements fosite's `storage.Transactional`): concurrent refreshes of one family run one after the other and leave one pair, and a failed refresh keeps the presented token. A client or assertion statement reached inside that transaction fails at once, logged at error, instead of waiting for the one connection it holds.
 - `POST /oauth/revoke` (RFC 7009) authenticates the client as the token endpoint does; either token revokes the whole grant; a failing store answers 503, never a false 200.
 - `Server.Verifier()` goes into go-sdk's `auth.RequireBearerToken` on `/mcp`; `UserID(ctx)` reads the user in the handler.
+- RFC 9728: `Mount` serves the protected-resource metadata at `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp`, the same document at both. `Server.ResourceMetadataURL()` returns the first; pass it as `auth.RequireBearerToken`'s `ResourceMetadataURL`, so a 401 on `/mcp` points to it.
 - Every token use resolves the token's client again. While the document of a CIMD client that holds tokens is refused or unreachable, `/mcp`, refresh and revoke answer 500 (`server_error`), never 401, so the client keeps its tokens; they work again once the document is valid. A client that holds no token is unknown: 401 `invalid_client`.
 
 ## Pages
@@ -68,7 +69,8 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](https://gi
 - Call `Store.DeleteUserRows` inside the app's user-deletion transaction.
 - Run `Store.DeleteExpired` hourly and `Store.PurgeUnusedClients` daily.
 - Never hold an app transaction across a call into the package: both share the one-connection pool, so it deadlocks. `DeleteUserRows` takes the caller's transaction by design.
-- `Pending` app data (`Pending.SetAppData`) is stored unencrypted: never park secrets in it.
+- `Pending` app data (`Pending.SetAppData`) is stored unencrypted in `auth_pending`. Never park a long-lived secret in it: no upstream token, client secret or key.
+- One exception: values made for this one sign-in toward the upstream, such as the PKCE verifier and the OpenID Connect nonce sent to it. The sign-in uses them for 10 minutes at most: the callback deletes the row, and `Store.DeleteExpired` removes an abandoned one. A PKCE verifier is useless without the authorization code, which the upstream sends only to the user's browser.
 
 ## Conformance
 

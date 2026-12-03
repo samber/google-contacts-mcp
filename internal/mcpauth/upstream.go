@@ -37,8 +37,10 @@ type Pending struct {
 }
 
 // SetAppData stores the app's own data in the pending sign-in: Start's state
-// for Finish, or an app step's state for its resumption. It is stored as is,
-// so secrets in it are the app's to seal.
+// for Finish, or an app step's state for its resumption. It is stored
+// unencrypted: a long-lived secret (upstream token, client secret, key) never
+// goes in. Values made for this one sign-in, such as the upstream PKCE
+// verifier and nonce, may: the sign-in uses them for 10 minutes at most.
 func (p *Pending) SetAppData(b []byte) { p.appData = slices.Clone(b) }
 
 // AppData returns what SetAppData, or BeginSignIn, stored.
