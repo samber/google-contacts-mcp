@@ -68,6 +68,7 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](https://gi
 - Run `Migrate` (or the files of `Migrations`) before the app's own migrations.
 - Call `Store.DeleteUserRows` inside the app's user-deletion transaction.
 - Run `Store.DeleteExpired` hourly and `Store.PurgeUnusedClients` daily.
+- When the sign-in budget is spent, `Server.BeginSignIn` returns a `*TooManySignInsError`, which `errors.Is` matches to `ErrTooManySignIns`. Answer 429 with a `Retry-After` header of its `RetryAfter`: whole seconds, at least 1.
 - For a dashboard: `Store.UserClients` lists the clients holding a user's live access or refresh tokens (safe display name, `""` once the client row is gone; first and last token creation); `Store.RevokeUserClient` deletes that user's tokens of one client, idempotently, and keeps the client row.
 - Never hold an app transaction across a call into the package: both share the one-connection pool, so it deadlocks. `DeleteUserRows` takes the caller's transaction by design.
 - `Pending` app data (`Pending.SetAppData`) is stored unencrypted in `auth_pending`. Never park a long-lived secret in it: no upstream token, client secret or key.

@@ -851,10 +851,10 @@ func wantOpenTxRefusalLogged(t *testing.T, logs *bytes.Buffer) {
 	t.Fatalf("logs = %s, want an error record of a statement refused inside the open token transaction", logs.String())
 }
 
-// TestStore_StatementsInOpenTxFailFast pins that each client or assertion
-// statement that runs on the database fails at once with errOutsideOpenTx
-// when ctx carries fosite's transaction, instead of waiting for the one
-// connection that transaction holds.
+// TestStore_StatementsInOpenTxFailFast pins that each statement on the
+// database fails at once with errOutsideOpenTx when ctx carries fosite's
+// transaction, instead of waiting for the one connection that transaction
+// holds.
 func TestStore_StatementsInOpenTxFailFast(t *testing.T) {
 	t.Parallel()
 
@@ -885,6 +885,14 @@ func TestStore_StatementsInOpenTxFailFast(t *testing.T) {
 		},
 		"SetClientAssertionJWT": func(s *Store, ctx context.Context) error {
 			return s.SetClientAssertionJWT(WithAssertionClient(ctx, testClientA), assertionJTI, testNow.Add(time.Minute))
+		},
+		"UserClients": func(s *Store, ctx context.Context) error {
+			_, err := s.UserClients(ctx, "u1")
+
+			return err
+		},
+		"RevokeUserClient": func(s *Store, ctx context.Context) error {
+			return s.RevokeUserClient(ctx, "u1", testClientA)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

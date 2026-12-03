@@ -589,6 +589,46 @@ func TestUpstream_BeginSignInRefusesKinds(t *testing.T) {
 	}
 }
 
+// TestUpstream_BeginSignInBudgetSpent pins that BeginSignIn, once the
+// sign-in budget is spent, writes nothing and returns an error that matches
+// ErrTooManySignIns and carries the wait in whole seconds.
+func TestUpstream_BeginSignInBudgetSpent(t *testing.T) {
+	t.Parallel()
+
+	// pendingBurst is how many sign-ins start at one instant.
+	const pendingBurst = 100
+
+	fixed := time.Unix(1_900_000_000, 0)
+	env := newFlowEnv(t, finishAs(webUserID), func(c *mcpauth.Config) { c.Now = func() time.Time { return fixed } })
+
+	begin := func() (*httptest.ResponseRecorder, error) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, loginPath, nil)
+
+		return rec, env.as.BeginSignIn(rec, req, kindWeb, []byte(loginAppData))
+	}
+
+	for i := range pendingBurst {
+		if _, err := begin(); err != nil {
+			t.Fatalf("sign-in %d = %v, want started", i, err)
+		}
+	}
+
+	rec, err := begin()
+	if !errors.Is(err, mcpauth.ErrTooManySignIns) {
+		t.Fatalf("BeginSignIn over budget = %v, want ErrTooManySignIns", err)
+	}
+
+	busy, ok := errors.AsType[*mcpauth.TooManySignInsError](err)
+	if !ok || busy.RetryAfter < time.Second || busy.RetryAfter%time.Second != 0 {
+		t.Errorf("BeginSignIn over budget = %#v, want a wait of whole seconds, at least 1 s", err)
+	}
+
+	if rec.Body.Len() != 0 || len(rec.Header()) != 0 {
+		t.Errorf("BeginSignIn over budget wrote %v %q, want nothing", rec.Header(), rec.Body.String())
+	}
+}
+
 func TestUpstream_CallbackErrorSanitized(t *testing.T) {
 	t.Parallel()
 

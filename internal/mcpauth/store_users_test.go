@@ -2,7 +2,6 @@ package mcpauth
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -226,33 +225,5 @@ func TestRevokeUserClient_OnlyThatUserAndClient(t *testing.T) {
 
 	if err := s.RevokeUserClient(ctx, "u1", "https://unknown.example.com/client.json"); err != nil {
 		t.Fatalf("RevokeUserClient(unknown client) = %v, want nil", err)
-	}
-}
-
-// TestUserClients_InOpenTxFailFast pins that both dashboard statements refuse
-// a context carrying fosite's open token transaction, like the other
-// statements on the database, instead of waiting for its connection.
-func TestUserClients_InOpenTxFailFast(t *testing.T) {
-	t.Parallel()
-
-	for name, run := range map[string]func(s *Store, ctx context.Context) error{
-		"UserClients": func(s *Store, ctx context.Context) error {
-			_, err := s.UserClients(ctx, "u1")
-
-			return err
-		},
-		"RevokeUserClient": func(s *Store, ctx context.Context) error {
-			return s.RevokeUserClient(ctx, "u1", testClientA)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			f, txCtx, _ := openTokenTx(t)
-
-			if err := run(f.Store, txCtx); !errors.Is(err, errOutsideOpenTx) {
-				t.Fatalf("%s = %v, want errOutsideOpenTx", name, err)
-			}
-		})
 	}
 }

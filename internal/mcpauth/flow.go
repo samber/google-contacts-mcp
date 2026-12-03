@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ory/fosite"
 )
@@ -84,8 +85,23 @@ var upstreamErrorCodes = []string{
 var pkceChallengeRe = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 
 // ErrTooManySignIns reports that BeginSignIn found the global sign-in budget
-// spent; the app answers 429.
+// spent; the app answers 429. BeginSignIn returns it as a
+// *TooManySignInsError, which carries the wait.
 var ErrTooManySignIns = errors.New("mcpauth: too many sign-ins, retry later")
+
+// TooManySignInsError is the error BeginSignIn returns when the global
+// sign-in budget is spent; errors.Is matches it to ErrTooManySignIns.
+type TooManySignInsError struct {
+	// RetryAfter is how long until the budget allows one more sign-in, in
+	// whole seconds and at least 1 s: the unit of a Retry-After header.
+	RetryAfter time.Duration
+}
+
+// Error returns the text of ErrTooManySignIns.
+func (e *TooManySignInsError) Error() string { return ErrTooManySignIns.Error() }
+
+// Is reports whether target is ErrTooManySignIns.
+func (e *TooManySignInsError) Is(target error) bool { return target == ErrTooManySignIns }
 
 // errUpstreamNoAnswer reports an Upstream.Start that returned without
 // writing the redirect.
@@ -216,16 +232,17 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 // sign-in budget, binds the browser and sends what Upstream.Start writes.
 // At the callback, Upstream.Finish writes the whole answer; no code is ever
 // issued for such a sign-in. kind is lowercase letters, digits, '-' and '_',
-// at most 32 bytes, and not KindMCP. On error nothing is written:
-// ErrTooManySignIns when the budget is spent.
+// at most 32 bytes, and not KindMCP. On error nothing is written. A spent
+// budget returns a *TooManySignInsError, which errors.Is matches to
+// ErrTooManySignIns: its RetryAfter goes into the app's 429 Retry-After.
 func (s *Server) BeginSignIn(w http.ResponseWriter, r *http.Request, kind string, appData []byte) error {
 	if !validKind(kind) {
 		return fmt.Errorf("mcpauth: invalid sign-in kind %q", kind)
 	}
 
-	if ok, _ := s.pendings.take(s.cfg.Now()); !ok {
+	if ok, retry := s.pendings.take(s.cfg.Now()); !ok {
 		s.log.WarnContext(r.Context(), "mcpauth: sign-in budget spent, refusing", slog.String("kind", kind))
-		return ErrTooManySignIns
+		return &TooManySignInsError{RetryAfter: retryWait(retry)}
 	}
 
 	return s.startUpstream(w, r, s.newPending(kind, nil, appData))

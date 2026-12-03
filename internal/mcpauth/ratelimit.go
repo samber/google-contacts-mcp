@@ -1,7 +1,6 @@
 package mcpauth
 
 import (
-	"math"
 	"strconv"
 	"sync"
 	"time"
@@ -62,7 +61,18 @@ func (b *bucket) take(now time.Time) (bool, time.Duration) {
 	return true, 0
 }
 
+// retryWait rounds d up to whole seconds, at least minRetryAfter: the unit
+// of Retry-After.
+func retryWait(d time.Duration) time.Duration {
+	d = max(d, minRetryAfter)
+	if rem := d % time.Second; rem != 0 {
+		d += time.Second - rem
+	}
+
+	return d
+}
+
 // retryAfterValue formats d as whole seconds, rounded up, for Retry-After.
 func retryAfterValue(d time.Duration) string {
-	return strconv.FormatInt(int64(math.Ceil(max(d, minRetryAfter).Seconds())), 10)
+	return strconv.FormatInt(int64(retryWait(d)/time.Second), 10)
 }
