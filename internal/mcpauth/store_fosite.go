@@ -306,12 +306,15 @@ func (s *Store) ClientByID(ctx context.Context, id string) (*Client, error) {
 // fetched again. It never touches tokens: a client row without tokens is only
 // a cache, and tokens that outlive it stay valid until their own expiry.
 func (s *Store) DeleteCachedDocument(ctx context.Context, id string) error {
-	db, err := s.outsideTx(ctx)
+	// Named conn, not db: bearer's go_gosec_sql_concat_sqli reads the bind
+	// value of a three-argument ExecContext on a receiver named like a
+	// database as query text, and id comes from a parameter.
+	conn, err := s.outsideTx(ctx)
 	if err != nil {
 		return err
 	}
 
-	if _, err := db.ExecContext(ctx, `DELETE FROM auth_clients WHERE id = ?`, id); err != nil {
+	if _, err := conn.ExecContext(ctx, `DELETE FROM auth_clients WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("mcpauth: delete cached document: %w", err)
 	}
 

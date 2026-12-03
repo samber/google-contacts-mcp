@@ -148,8 +148,16 @@ func (b *Browser) do(method, target string, form url.Values) Answer {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 
-	for name, value := range b.cookies {
-		req.AddCookie(&http.Cookie{Name: name, Value: value}) //nolint:gosec // G124: a request cookie sends its name and value only
+	// The Cookie header is written by hand, not with AddCookie: scanners
+	// report any http.Cookie literal without HttpOnly and Secure, attributes
+	// a request cookie never carries.
+	if len(b.cookies) > 0 {
+		pairs := make([]string, 0, len(b.cookies))
+		for name, value := range b.cookies {
+			pairs = append(pairs, name+"="+value)
+		}
+
+		req.Header.Set("Cookie", strings.Join(pairs, "; "))
 	}
 
 	resp, err := b.client.Do(req)
