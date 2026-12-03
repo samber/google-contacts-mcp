@@ -44,7 +44,7 @@ make test             # go test -race -v ./...
 
 Run `make plugin-openai` whenever anything in `plugin/openai/` changes, or a tool name, title or description changes. Bump `version` in `plugin/openai/.agent-plugin/plugin.json` first: OpenAI rejects a changed package with an old version. Then upload `dist/google-contacts-openai-plugin.zip` in the OpenAI portal.
 
-Other `make` targets: `build` (compiles every package, then writes `dist/google-contacts-mcp` stamped with `git describe`), `coverage` (writes `cover.out`, `cover.html`), `bench`, `watch-test`, `tools`, `lint-fix`, `mcpauth-source`, `audit`, `outdated`, `weight`.
+Other `make` targets: `build` (compiles every package, then writes `dist/google-contacts-mcp` stamped with `git describe`), `coverage` (writes `cover.out`, `cover.html`), `watch-test`, `tools`, `lint-fix`, `mcpauth-source`, `audit`, `outdated`, `weight`.
 
 ## CI and automation
 
