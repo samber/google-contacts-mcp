@@ -106,7 +106,7 @@ func (a *testApp) restart(t *testing.T, opts mcpauth.Config) {
 		auth:      opts,
 		st:        a.st,
 		authStore: a.st.AuthStore(opts.Now),
-		google:    a.google.UpstreamConfig(""),
+		google:    a.google.UpstreamConfig(opts.Issuer + opts.CallbackPath),
 		idTokens:  a.google.Verifier(),
 		log:       log,
 		metrics:   obs.NewMetrics(prometheus.NewRegistry()),

@@ -99,6 +99,9 @@ type Server struct {
 	mu       sync.Mutex
 	behavior Behavior
 	codes    map[string]grant
+	// redirectURI is the one redirect URI the authorization page accepts;
+	// empty until UpstreamConfig registers it.
+	redirectURI string
 	// peopleAuth holds the Authorization header of each People API request.
 	peopleAuth []string
 }
@@ -141,8 +144,14 @@ func (s *Server) PeopleAuthorizations() []string {
 }
 
 // UpstreamConfig is the google.UpstreamConfig that reaches the fake, with
-// redirectURL as the OAuth callback.
+// redirectURL as the OAuth callback. It registers redirectURL as the only
+// redirect URI the fake's authorization page accepts, as a Google OAuth
+// client's settings do.
 func (s *Server) UpstreamConfig(redirectURL string) google.UpstreamConfig {
+	s.mu.Lock()
+	s.redirectURI = redirectURL
+	s.mu.Unlock()
+
 	return google.UpstreamConfig{
 		ClientID:     ClientID,
 		ClientSecret: ClientSecret,
@@ -175,8 +184,8 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
-// serveAuth signs the browser in at once: it sends it back to redirect_uri
-// with a code bound to the request's PKCE challenge and nonce.
+// serveAuth signs the browser in at once: it sends it back to the registered
+// redirect URI with a code bound to the request's PKCE challenge and nonce.
 func (s *Server) serveAuth(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if q.Get("client_id") != ClientID || q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" {
@@ -184,9 +193,13 @@ func (s *Server) serveAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target, err := url.Parse(q.Get("redirect_uri"))
-	if err != nil || target.Host == "" {
-		http.Error(w, "bad redirect_uri", http.StatusBadRequest)
+	s.mu.Lock()
+	registered := s.redirectURI
+	s.mu.Unlock()
+
+	// Like Google, the fake accepts only the exact registered redirect URI.
+	if registered == "" || q.Get("redirect_uri") != registered {
+		http.Error(w, "redirect_uri not registered", http.StatusBadRequest)
 		return
 	}
 
@@ -196,10 +209,8 @@ func (s *Server) serveAuth(w http.ResponseWriter, r *http.Request) {
 	s.codes[code] = grant{challenge: q.Get("code_challenge"), nonce: q.Get("nonce")}
 	s.mu.Unlock()
 
-	target.RawQuery = url.Values{"state": {q.Get("state")}, "code": {code}}.Encode()
-	// Like Google, the fake sends the browser to the redirect URI it was given;
-	// it serves tests only.
-	http.Redirect(w, r, target.String(), http.StatusFound) //nolint:gosec // G710: test fake, see above
+	// The target is the registered URI: the request only adds the query.
+	http.Redirect(w, r, registered+"?"+url.Values{"state": {q.Get("state")}, "code": {code}}.Encode(), http.StatusFound)
 }
 
 // serveToken exchanges a code from serveAuth whose PKCE verifier matches.
