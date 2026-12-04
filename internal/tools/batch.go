@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	// maxBatchItems caps the items of one get_contact, create_contact or
-	// delete_contact call. It sits under every People API batch limit (200
+	// maxBatchItems caps the items of one get_contacts, create_contacts or
+	// delete_contacts call. It sits under every People API batch limit (200
 	// contacts to read or create, 500 to delete) and keeps a call, which waits
 	// for Google, well inside a client's request timeout.
 	maxBatchItems = 100
@@ -24,65 +24,57 @@ const (
 	fieldResourceNames = "resource_names"
 	fieldItems         = "items"
 
-	// Statuses of one batch item, in the result of get_contact, create_contact
-	// and delete_contact.
-	itemFound       = "found"
-	itemCreated     = "created"
-	itemDeleted     = "deleted"
-	itemWouldDelete = "would_delete"
-	itemNotFound    = "not_found"
-	itemFailed      = "error"
-
-	// msgDryRunNext ends the summary of a dry run, so the caller knows how to
-	// delete for real.
-	msgDryRunNext = "Send dry_run false to delete."
+	// Statuses of one batch item, in the result of get_contacts, create_contacts
+	// and delete_contacts.
+	itemFound    = "found"
+	itemCreated  = "created"
+	itemDeleted  = "deleted"
+	itemNotFound = "not_found"
+	itemFailed   = "error"
 )
 
 // itemStatusLabel is how the summary line names a status.
 var itemStatusLabel = map[string]string{
-	itemFound:       "found",
-	itemCreated:     "created",
-	itemDeleted:     "deleted",
-	itemWouldDelete: "would delete",
-	itemNotFound:    "not found",
-	itemFailed:      "failed",
+	itemFound:    "found",
+	itemCreated:  "created",
+	itemDeleted:  "deleted",
+	itemNotFound: "not found",
+	itemFailed:   "failed",
 }
 
 // itemStatusOrder is the order of the groups in the summary line: successes
 // first, then the statuses that list their item numbers.
-var itemStatusOrder = []string{itemFound, itemCreated, itemDeleted, itemWouldDelete, itemNotFound, itemFailed}
+var itemStatusOrder = []string{itemFound, itemCreated, itemDeleted, itemNotFound, itemFailed}
 
-// GetContactsInput is the get_contact input.
+// GetContactsInput is the get_contacts input.
 type GetContactsInput struct {
 	ResourceNames []string `json:"resource_names" jsonschema:"contact ids to read, e.g. people/c123, 1 to 100 of them"`
 }
 
-// CreateContactsInput is the create_contact input.
+// CreateContactsInput is the create_contacts input.
 type CreateContactsInput struct {
 	Items []CreateInput `json:"items" jsonschema:"the people to add, 1 to 100; send one item for a single person"`
 }
 
-// DeleteContactsInput is the delete_contact input.
+// DeleteContactsInput is the delete_contacts input.
 type DeleteContactsInput struct {
 	ResourceNames []string `json:"resource_names" jsonschema:"contact ids to delete, e.g. people/c123, 1 to 100 of them"`
-	DryRun        *bool    `json:"dry_run,omitempty" jsonschema:"default true: delete nothing and report which contacts would be deleted; send false to delete"`
 }
 
 // BatchItem is the result of one item of a batched call.
 type BatchItem struct {
 	Index        int            `json:"index" jsonschema:"position of the item in the request, from 0"`
-	Status       string         `json:"status" jsonschema:"found, created, deleted, would_delete, not_found or error"`
+	Status       string         `json:"status" jsonschema:"found, created, deleted, not_found or error"`
 	ResourceName string         `json:"resource_name,omitempty" jsonschema:"contact id: the one asked for, or the one created"`
-	Contact      *ContactOutput `json:"contact,omitempty" jsonschema:"the contact, for found, created and would_delete"`
+	Contact      *ContactOutput `json:"contact,omitempty" jsonschema:"the contact, for found and created"`
 	Error        string         `json:"error,omitempty" jsonschema:"what went wrong, for not_found and error"`
 }
 
-// BatchOutput is the output of get_contact, create_contact and delete_contact.
+// BatchOutput is the output of get_contacts, create_contacts and delete_contacts.
 // Google documents no atomicity for these calls, so each item reports its own
 // status.
 type BatchOutput struct {
 	Summary string      `json:"summary" jsonschema:"one line: how many items had each status, and which items failed"`
-	DryRun  bool        `json:"dry_run,omitempty" jsonschema:"true when delete_contact only reported what it would delete"`
 	Results []BatchItem `json:"results" jsonschema:"one result per request item, in request order"`
 
 	// count feeds result_count of the tool log line; it is set by the tool.
@@ -258,7 +250,7 @@ func getContacts(deps Deps) toolFunc[GetContactsInput, BatchOutput] {
 
 		for i, rn := range in.ResourceNames {
 			if found[i].Err != nil {
-				results[i] = deps.failedItem(ctx, "get_contact", i, rn, found[i].Err)
+				results[i] = deps.failedItem(ctx, "get_contacts", i, rn, found[i].Err)
 				continue
 			}
 
@@ -294,7 +286,7 @@ func createContacts(deps Deps) toolFunc[CreateContactsInput, BatchOutput] {
 					return BatchOutput{}, err
 				}
 
-				results[i] = deps.failedItem(ctx, "create_contact", i, "", err)
+				results[i] = deps.failedItem(ctx, "create_contacts", i, "", err)
 
 				continue
 			}
@@ -320,16 +312,11 @@ func createContacts(deps Deps) toolFunc[CreateContactsInput, BatchOutput] {
 	}
 }
 
-// deleteContacts deletes the contacts with one batchDeleteContacts call, or,
-// by default, only reads them to report what a deletion would remove.
+// deleteContacts deletes the contacts with one batchDeleteContacts call.
 func deleteContacts(deps Deps) toolFunc[DeleteContactsInput, BatchOutput] {
 	return func(ctx context.Context, p contacts.People, in DeleteContactsInput) (BatchOutput, error) {
 		if err := checkResourceNames(fieldResourceNames, in.ResourceNames); err != nil {
 			return BatchOutput{}, err
-		}
-
-		if in.DryRun == nil || *in.DryRun {
-			return dryRunDelete(ctx, deps, p, in.ResourceNames)
 		}
 
 		errs, err := p.BatchDelete(ctx, in.ResourceNames)
@@ -341,7 +328,7 @@ func deleteContacts(deps Deps) toolFunc[DeleteContactsInput, BatchOutput] {
 
 		for i, rn := range in.ResourceNames {
 			if errs[i] != nil {
-				results[i] = deps.failedItem(ctx, "delete_contact", i, rn, errs[i])
+				results[i] = deps.failedItem(ctx, "delete_contacts", i, rn, errs[i])
 				continue
 			}
 
@@ -350,29 +337,6 @@ func deleteContacts(deps Deps) toolFunc[DeleteContactsInput, BatchOutput] {
 
 		return BatchOutput{Results: results, Summary: summarize(results, "")}, nil
 	}
-}
-
-// dryRunDelete reads the contacts a delete_contact call would remove.
-func dryRunDelete(ctx context.Context, deps Deps, p contacts.People, names []string) (BatchOutput, error) {
-	found, err := p.BatchGet(ctx, names)
-	if err != nil {
-		return BatchOutput{}, err
-	}
-
-	results := make([]BatchItem, len(names))
-
-	for i, rn := range names {
-		if found[i].Err != nil {
-			results[i] = deps.failedItem(ctx, "delete_contact", i, rn, found[i].Err)
-			continue
-		}
-
-		results[i] = contactItem(i, itemWouldDelete, found[i].Contact)
-	}
-
-	out := BatchOutput{Results: results, DryRun: true, Summary: "Dry run, nothing deleted. " + summarize(results, msgDryRunNext)}
-
-	return out, nil
 }
 
 // isGroupInputError reports whether err is the caller's fault on a group:

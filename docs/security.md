@@ -59,7 +59,7 @@ Each instance is its own OAuth 2.1 authorization server toward MCP clients, buil
 ## Tools
 
 - Tools pass Google only `people/c<digits>` contact names and `contactGroups/<id>` group names, so no argument can reach another People API resource. A group named by its label is first looked up in the user's own groups.
-- Write tools change your real address book, and their descriptions say so. Clients see `delete_contact` and `delete_contact_group` flagged as destructive and the read tools flagged as read-only.
+- Write tools change your real address book, and their descriptions say so. Clients see `delete_contacts` and `delete_contact_group` flagged as destructive and the read tools flagged as read-only.
 
 ## Logs and metrics
 

@@ -115,7 +115,7 @@ type ListOutput struct {
 	NextPageToken string          `json:"next_page_token,omitempty" jsonschema:"pass as page_token to get the next page; absent on the last page"`
 }
 
-// CreateInput is one item of the create_contact input.
+// CreateInput is one item of the create_contacts input.
 type CreateInput struct {
 	GivenName  string         `json:"given_name,omitempty"`
 	FamilyName string         `json:"family_name,omitempty"`
@@ -248,7 +248,7 @@ func registerTools(srv *mcp.Server, deps Deps) {
 		Annotations: readOnly("List contacts"),
 	}, handle(deps, false, listContacts))
 	mcp.AddTool(srv, &mcp.Tool{
-		Name:  "get_contact",
+		Name:  "get_contacts",
 		Title: "Get contacts",
 		Description: "Read up to 100 contacts by resource_name (from search_contacts or list_contacts) in one call, " +
 			"with all their fields. Returns one result per name, in order: status found with the contact, or " +
@@ -257,7 +257,7 @@ func registerTools(srv *mcp.Server, deps Deps) {
 		InputSchema: batchSchema[GetContactsInput](fieldResourceNames),
 	}, handle(deps, false, getContacts(deps)))
 	mcp.AddTool(srv, &mcp.Tool{
-		Name:  "create_contact",
+		Name:  "create_contacts",
 		Title: "Create contacts",
 		Description: "Add up to 100 new people to the user's address book in one call; send one item for a single " +
 			"person. Always creates: it never merges with an existing contact, so search first to avoid duplicates, " +
@@ -271,7 +271,7 @@ func registerTools(srv *mcp.Server, deps Deps) {
 		Name:  "update_contact",
 		Title: "Update contact",
 		Description: "Change fields of one contact by resource_name (from search_contacts); fields you omit stay " +
-			"unchanged. A list you send replaces the whole list: to add one phone, get_contact first and send all " +
+			"unchanged. A list you send replaces the whole list: to add one phone, get_contacts first and send all " +
 			"phones, or use upsert_contact_by_email. An empty value clears the field." + writeWarning,
 		Annotations: writes("Update contact", true),
 	}, handle(deps, true, updateContact))
@@ -285,11 +285,9 @@ func registerTools(srv *mcp.Server, deps Deps) {
 		Annotations: writes("Upsert contact by email", false),
 	}, handle(deps, true, upsertContact))
 	mcp.AddTool(srv, &mcp.Tool{
-		Name:  "delete_contact",
-		Title: "Delete contacts",
-		Description: "Delete up to 100 contacts permanently by resource_name in one call. By default (dry_run true) " +
-			"it deletes nothing and returns the contacts it would delete, so show them to the user first; send " +
-			"dry_run false to delete. The deletion reaches every device synced with the user's Google account." + writeWarning,
+		Name:        "delete_contacts",
+		Title:       "Delete contacts",
+		Description: "Delete up to 100 contacts permanently by resource_name in one call. The deletion reaches every device synced with the user's Google account." + writeWarning,
 		Annotations: writes("Delete contacts", true),
 		InputSchema: batchSchema[DeleteContactsInput](fieldResourceNames),
 	}, handle(deps, true, deleteContacts(deps)))
@@ -379,7 +377,7 @@ func listContacts(ctx context.Context, p contacts.People, in ListInput) (ListOut
 	return out, nil
 }
 
-// newContact maps one create_contact item, with its groups already resolved to
+// newContact maps one create_contacts item, with its groups already resolved to
 // resource names, to a contact.
 func newContact(in CreateInput, groups []string) contacts.Contact {
 	return contacts.Contact{

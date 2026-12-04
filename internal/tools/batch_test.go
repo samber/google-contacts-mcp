@@ -18,9 +18,9 @@ import (
 
 const (
 	// toolGetContact, toolCreateContact and toolDeleteContact are the batched tools.
-	toolGetContact    = "get_contact"
-	toolCreateContact = "create_contact"
-	toolDeleteContact = "delete_contact"
+	toolGetContact    = "get_contacts"
+	toolCreateContact = "create_contacts"
+	toolDeleteContact = "delete_contacts"
 	// testMissingResourceName is well formed and stored nowhere.
 	testMissingResourceName = "people/c999"
 	// testGivenGrace and testGivenCleo are the given names of fixture contacts.
@@ -40,7 +40,7 @@ func storedNames(h *harness, n int) []string {
 	return names
 }
 
-// itemsOf returns n create_contact items.
+// itemsOf returns n create_contacts items.
 func itemsOf(n int) []map[string]any {
 	items := make([]map[string]any, n)
 	for i := range items {
@@ -90,7 +90,7 @@ func TestGetContact_OneResultPerNameInOrder(t *testing.T) {
 	}
 }
 
-// checkGetResults checks the three results of the get_contact order test.
+// checkGetResults checks the three results of the get_contacts order test.
 func checkGetResults(t *testing.T, results []BatchItem) {
 	t.Helper()
 
@@ -392,55 +392,7 @@ func TestCreateContact_IncompleteAnswerAsksToSearch(t *testing.T) {
 	h.fail(toolCreateContact, map[string]any{argItems: itemsOf(1)}, contacts.ErrIncompleteAnswer.Error())
 }
 
-func TestDeleteContact_DryRunIsTheDefault(t *testing.T) {
-	t.Parallel()
-
-	for name, args := range map[string]func(names []string) map[string]any{
-		"omitted":  func(names []string) map[string]any { return map[string]any{argResourceNames: names} },
-		"explicit": func(names []string) map[string]any { return map[string]any{argResourceNames: names, argDryRun: true} },
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			h := newHarness(t)
-			names := storedNames(h, 2)
-
-			var out BatchOutput
-
-			h.ok(toolDeleteContact, args(append(names, testMissingResourceName)), &out)
-
-			if n := h.people.callsOf("BatchDelete"); n != 0 {
-				t.Errorf("BatchDelete calls = %d, want 0 on a dry run", n)
-			}
-
-			for _, rn := range names {
-				if _, ok := h.people.lookup(rn); !ok {
-					t.Errorf("%s was deleted by a dry run", rn)
-				}
-			}
-
-			if !out.DryRun {
-				t.Error("dry_run = false in the output")
-			}
-
-			statuses := []string{out.Results[0].Status, out.Results[1].Status, out.Results[2].Status}
-			if want := []string{itemWouldDelete, itemWouldDelete, itemNotFound}; !slices.Equal(statuses, want) {
-				t.Errorf("statuses = %v, want %v", statuses, want)
-			}
-
-			if c := out.Results[0].Contact; c == nil || c.GivenName != "Contact0" {
-				t.Errorf("would_delete result shows %+v, want the contact so the user can confirm", c)
-			}
-
-			wantSummary := "Dry run, nothing deleted. 2 would delete, 1 not found: item 2. " + msgDryRunNext
-			if out.Summary != wantSummary {
-				t.Errorf("summary = %q, want %q", out.Summary, wantSummary)
-			}
-		})
-	}
-}
-
-func TestDeleteContact_DeletesWhenDryRunIsFalse(t *testing.T) {
+func TestDeleteContact_DeletesWithOneBatchCall(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
@@ -448,7 +400,7 @@ func TestDeleteContact_DeletesWhenDryRunIsFalse(t *testing.T) {
 
 	var out BatchOutput
 
-	h.ok(toolDeleteContact, map[string]any{argResourceNames: []string{names[0], testMissingResourceName, names[1]}, argDryRun: false}, &out)
+	h.ok(toolDeleteContact, map[string]any{argResourceNames: []string{names[0], testMissingResourceName, names[1]}}, &out)
 
 	if n := h.people.callsOf("BatchDelete"); n != 1 {
 		t.Errorf("BatchDelete calls = %d, want 1", n)
@@ -469,8 +421,8 @@ func TestDeleteContact_DeletesWhenDryRunIsFalse(t *testing.T) {
 		}
 	}
 
-	if out.DryRun || out.Summary != "2 deleted, 1 not found: item 1." {
-		t.Errorf("dry_run = %v, summary = %q", out.DryRun, out.Summary)
+	if out.Summary != "2 deleted, 1 not found: item 1." {
+		t.Errorf("summary = %q", out.Summary)
 	}
 }
 
@@ -483,7 +435,7 @@ func TestDeleteContact_ItemErrorsAndWholeCallFailure(t *testing.T) {
 
 	var out BatchOutput
 
-	h.ok(toolDeleteContact, map[string]any{argResourceNames: names, argDryRun: false}, &out)
+	h.ok(toolDeleteContact, map[string]any{argResourceNames: names}, &out)
 
 	if r := out.Results[0]; r.Status != itemFailed || r.Error != "rate limited, retry after 3s" {
 		t.Errorf("failed item = %+v", r)
@@ -494,7 +446,7 @@ func TestDeleteContact_ItemErrorsAndWholeCallFailure(t *testing.T) {
 	}
 
 	h.people.setErr("BatchDelete", contacts.ErrUpstreamAuth)
-	h.fail(toolDeleteContact, map[string]any{argResourceNames: names, argDryRun: false}, msgUpstreamAuth)
+	h.fail(toolDeleteContact, map[string]any{argResourceNames: names}, msgUpstreamAuth)
 }
 
 func TestBatchTools_ResultCountsFeedTheLog(t *testing.T) {

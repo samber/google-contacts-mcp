@@ -28,7 +28,7 @@ The Google OAuth client's authorized redirect URI is `https://mcp.google-contact
 | OpenAI domain verification                                                 | `--openai-apps-challenge`, served at `/.well-known/openai-apps-challenge`                                                      |
 | OpenAI plugin package                                                      | `plugin/openai/`, built by `make plugin-openai`, pinned by `TestOpenAIPluginPackage` and `TestOpenAIPluginIconMatchesSiteIcon` |
 
-Four of the twelve tools only read (`readOnlyHint: true`). The eight others write (`readOnlyHint: false`); four of them are destructive (`destructiveHint: true`): `delete_contact` and `delete_contact_group` delete, `update_contact` replaces whole lists and clears fields, and `modify_contact_group_members` can remove members. Every tool acts on the caller's own Google Contacts only (`openWorldHint: false`).
+Four of the twelve tools only read (`readOnlyHint: true`). The eight others write (`readOnlyHint: false`); four of them are destructive (`destructiveHint: true`): `delete_contacts` and `delete_contact_group` delete, `update_contact` replaces whole lists and clears fields, and `modify_contact_group_members` can remove members. Every tool acts on the caller's own Google Contacts only (`openWorldHint: false`).
 
 ## Blockers before either review can pass
 
@@ -95,7 +95,7 @@ Five that should work:
 | Prompt                                                    | Tools                                                                     | Expected behavior                                  |
 | --------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------- |
 | Find the e-mail address of Alex Martin.                   | `search_contacts`                                                         | Returns the matching contact's e-mail.             |
-| Add a contact: Jane Doe, jane@example.com, works at Acme. | `search_contacts`, `create_contact`                                       | Checks for a duplicate, then creates the contact.  |
+| Add a contact: Jane Doe, jane@example.com, works at Acme. | `search_contacts`, `create_contacts`                                       | Checks for a duplicate, then creates the contact.  |
 | Change Jane Doe's job title to CTO.                       | `search_contacts`, `update_contact`                                       | Updates only the job title.                        |
 | Create a group called Conference and add Jane Doe to it.  | `create_contact_group`, `search_contacts`, `modify_contact_group_members` | Creates the group, then adds the contact.          |
 | List my contact groups.                                   | `list_contact_groups`                                                     | Returns user and system groups with member counts. |
