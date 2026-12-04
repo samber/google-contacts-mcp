@@ -21,6 +21,9 @@ var (
 	// ErrSystemGroup is returned when a rename or delete targets a
 	// Google-managed group (My Contacts, Starred...), which only Google changes.
 	ErrSystemGroup = errors.New("system groups cannot be renamed or deleted")
+	// ErrIncompleteAnswer is returned when Google's answer to a batch call
+	// does not cover every item sent. A batch write may then have been applied.
+	ErrIncompleteAnswer = errors.New("google answered a batch incompletely; before retrying a write, search for its contacts")
 	// ErrGroupNameTaken is returned when Google answers 409 to a group create
 	// or rename: group names are unique per user.
 	ErrGroupNameTaken = errors.New("a group with this name already exists")

@@ -53,15 +53,15 @@ export type Tool = {
 export const TOOLS: readonly Tool[] = [
   { name: 'search_contacts', summary: 'Find people by the start of a name, e-mail, phone or company.', group: 'find' },
   { name: 'list_contacts', summary: 'Browse your whole address book, or one group, page by page.', group: 'find' },
-  { name: 'get_contact', summary: 'Read everything stored on one contact.', group: 'find' },
-  { name: 'create_contact', summary: 'Add a new contact.', group: 'write' },
+  { name: 'get_contact', summary: 'Read everything stored on up to 100 contacts at once.', group: 'find' },
+  { name: 'create_contact', summary: 'Add up to 100 new contacts at once.', group: 'write' },
   { name: 'update_contact', summary: 'Change only the fields you give. A list you give replaces the old list.', group: 'write' },
   {
     name: 'upsert_contact_by_email',
     summary: 'Find a contact by e-mail and fill its empty fields, or create it. Never overwrites a value.',
     group: 'write',
   },
-  { name: 'delete_contact', summary: 'Delete a contact for good.', group: 'write' },
+  { name: 'delete_contact', summary: 'Delete up to 100 contacts for good, after a preview.', group: 'write' },
   { name: 'list_contact_groups', summary: 'See your labels.', group: 'label' },
   { name: 'create_contact_group', summary: 'Create a label.', group: 'label' },
   { name: 'rename_contact_group', summary: 'Rename one of your labels.', group: 'label' },

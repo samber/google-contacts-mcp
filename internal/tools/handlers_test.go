@@ -70,15 +70,21 @@ const (
 	keyStatus = "status"
 
 	// Tool argument names, matching the JSON schema property names.
-	argResourceName = "resource_name"
-	argQuery        = "query"
-	argGivenName    = "given_name"
-	argType         = "type"
-	argAdd          = "add"
-	argEmail        = "email"
-	argGroup        = "group"
-	argValue        = "value"
-	argName         = "name"
+	// testGivenBea is the given name written by update tests.
+	testGivenBea     = "Bea"
+	argResourceName  = "resource_name"
+	argResourceNames = "resource_names"
+	argItems         = "items"
+	argDryRun        = "dry_run"
+	argGroups        = "groups"
+	argQuery         = "query"
+	argGivenName     = "given_name"
+	argType          = "type"
+	argAdd           = "add"
+	argEmail         = "email"
+	argGroup         = "group"
+	argValue         = "value"
+	argName          = "name"
 )
 
 // fakePeople is an in-memory contacts.People. Update honours the field mask
@@ -94,6 +100,10 @@ type fakePeople struct {
 	searchStrip bool
 	// errs forces an error for a method name.
 	errs map[string]error
+	// itemErrs forces an error for one resource name in BatchGet and BatchDelete.
+	itemErrs map[string]error
+	// batchCreated holds the contacts of each BatchCreate call.
+	batchCreated [][]contacts.Contact
 	// listPage, when positive, makes List return pages of this many contacts
 	// with offset page tokens instead of every contact at once.
 	listPage int
@@ -109,7 +119,7 @@ type modifyCall struct {
 }
 
 func newFakePeople() *fakePeople {
-	return &fakePeople{contacts: map[string]contacts.Contact{}, errs: map[string]error{}}
+	return &fakePeople{contacts: map[string]contacts.Contact{}, errs: map[string]error{}, itemErrs: map[string]error{}}
 }
 
 func (f *fakePeople) record(method string) error {
@@ -151,6 +161,20 @@ func (f *fakePeople) setErr(method string, err error) {
 	defer f.mu.Unlock()
 
 	f.errs[method] = err
+}
+
+func (f *fakePeople) setItemErr(resourceName string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.itemErrs[resourceName] = err
+}
+
+func (f *fakePeople) createdBatches() [][]contacts.Contact {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.batchCreated)
 }
 
 func (f *fakePeople) setGroups(groups []contacts.Group) {
@@ -202,7 +226,8 @@ func (f *fakePeople) callsOf(method string) int {
 }
 
 func (f *fakePeople) writes() int {
-	return f.callsOf("Create") + f.callsOf("Update") + f.callsOf("Delete") + f.callsOf("ModifyMembers") +
+	return f.callsOf("Create") + f.callsOf("BatchCreate") + f.callsOf("Update") + f.callsOf("Delete") + f.callsOf("BatchDelete") +
+		f.callsOf("ModifyMembers") +
 		f.callsOf("CreateGroup") + f.callsOf("RenameGroup") + f.callsOf("DeleteGroup")
 }
 
@@ -388,6 +413,81 @@ func (f *fakePeople) Delete(_ context.Context, resourceName string) error {
 	delete(f.contacts, resourceName)
 
 	return nil
+}
+
+func (f *fakePeople) BatchGet(_ context.Context, resourceNames []string) ([]contacts.BatchGetResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err := f.record("BatchGet"); err != nil {
+		return nil, err
+	}
+
+	out := make([]contacts.BatchGetResult, len(resourceNames))
+
+	for i, rn := range resourceNames {
+		c, ok := f.contacts[rn]
+
+		switch {
+		case f.itemErrs[rn] != nil:
+			out[i] = contacts.BatchGetResult{Err: f.itemErrs[rn]}
+		case !ok:
+			out[i] = contacts.BatchGetResult{Err: contacts.ErrNotFound}
+		default:
+			out[i] = contacts.BatchGetResult{Contact: c}
+		}
+	}
+
+	return out, nil
+}
+
+// BatchCreate stores the contacts in request order, like the People client
+// relies on Google doing.
+func (f *fakePeople) BatchCreate(_ context.Context, cs []contacts.Contact) ([]contacts.Contact, error) {
+	f.mu.Lock()
+	if err := f.record("BatchCreate"); err != nil {
+		f.mu.Unlock()
+		return nil, err
+	}
+
+	f.batchCreated = append(f.batchCreated, slices.Clone(cs))
+	f.mu.Unlock()
+
+	out := make([]contacts.Contact, len(cs))
+
+	for i, c := range cs {
+		c.ResourceName = ""
+		out[i] = f.put(c)
+	}
+
+	return out, nil
+}
+
+func (f *fakePeople) BatchDelete(_ context.Context, resourceNames []string) ([]error, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err := f.record("BatchDelete"); err != nil {
+		return nil, err
+	}
+
+	errs := make([]error, len(resourceNames))
+
+	for i, rn := range resourceNames {
+		if err := f.itemErrs[rn]; err != nil {
+			errs[i] = err
+			continue
+		}
+
+		if _, ok := f.contacts[rn]; !ok {
+			errs[i] = contacts.ErrNotFound
+			continue
+		}
+
+		delete(f.contacts, rn)
+	}
+
+	return errs, nil
 }
 
 func (f *fakePeople) ListGroups(_ context.Context) ([]contacts.Group, error) {
@@ -816,7 +916,7 @@ func TestReadTools_ContentMatchesStructuredContent(t *testing.T) {
 	}{
 		{toolSearchContacts, map[string]any{argQuery: "ad"}},
 		{"list_contacts", map[string]any{}},
-		{"get_contact", map[string]any{argResourceName: c.ResourceName}},
+		{"get_contact", map[string]any{argResourceNames: []string{c.ResourceName}}},
 		{"list_contact_groups", map[string]any{}},
 	}
 
@@ -838,20 +938,22 @@ func TestGetContact_Touch(t *testing.T) {
 	h := newHarness(t)
 	c := h.people.put(contacts.Contact{GivenName: testGivenName, Emails: []contacts.Typed{{Value: testEmail, Type: testTypeWork}}})
 
-	var out ContactOutput
+	var out BatchOutput
 
-	h.ok("get_contact", map[string]any{argResourceName: c.ResourceName}, &out)
+	h.ok("get_contact", map[string]any{argResourceNames: []string{c.ResourceName}}, &out)
 
-	if out.ResourceName != c.ResourceName || out.GivenName != testGivenName || out.Etag != c.Etag || len(out.Emails) != 1 || out.Emails[0].Type != testTypeWork {
-		t.Errorf("output = %+v", out)
+	if len(out.Results) != 1 || out.Results[0].Status != itemFound || out.Results[0].Contact == nil {
+		t.Fatalf("output = %+v", out)
+	}
+
+	got := out.Results[0].Contact
+	if got.ResourceName != c.ResourceName || got.GivenName != testGivenName || got.Etag != c.Etag || len(got.Emails) != 1 || got.Emails[0].Type != testTypeWork {
+		t.Errorf("contact = %+v", got)
 	}
 
 	if touched := h.toucher.ids(); len(touched) == 0 || touched[0] != testUserID {
 		t.Errorf("touched = %v", touched)
 	}
-
-	h.fail("get_contact", map[string]any{argResourceName: "people/c999"}, "contact not found")
-	h.fail("get_contact", map[string]any{argResourceName: "contactGroups/x"}, `resource_name must look like "people/c123"`)
 }
 
 func TestSearchContacts(t *testing.T) {
@@ -880,33 +982,26 @@ func TestCreateContact_GroupsByName(t *testing.T) {
 		{ResourceName: "contactGroups/friends", Name: "Friends", Type: contacts.GroupTypeSystem},
 	})
 
-	var out ContactOutput
+	var out BatchOutput
 
-	h.ok("create_contact", map[string]any{
+	h.ok("create_contact", map[string]any{argItems: []map[string]any{{
 		argGivenName: testGivenName,
 		"emails":     []map[string]string{{argValue: testEmail, argType: testTypeWork}},
 		"websites":   []map[string]string{{argValue: "https://linkedin.com/in/ada", argType: "linkedin"}},
-		"groups":     []string{testGroupNameLower, "contactGroups/raw"},
-	}, &out)
+		argGroups:    []string{testGroupNameLower, "contactGroups/raw"},
+	}}}, &out)
 
-	if out.ResourceName == "" {
-		t.Errorf("out = %+v", out)
+	if len(out.Results) != 1 || out.Results[0].Status != itemCreated || out.Results[0].ResourceName == "" {
+		t.Fatalf("out = %+v", out)
 	}
 
-	stored := h.people.stored(out.ResourceName)
+	stored := h.people.stored(out.Results[0].ResourceName)
 	if !slices.Equal(stored.Groups, []string{testGroupResourceName, "contactGroups/raw"}) {
 		t.Errorf("groups = %v", stored.Groups)
 	}
 
 	if len(stored.Websites) != 1 || stored.Websites[0].Type != contacts.WebsiteTypeLinkedIn {
 		t.Errorf("websites = %+v", stored.Websites)
-	}
-
-	writes := h.people.writes()
-	h.fail("create_contact", map[string]any{argGivenName: "X", "groups": []string{"friends"}}, `group "friends" not found`)
-
-	if h.people.writes() != writes {
-		t.Error("create ran despite an unknown group")
 	}
 }
 
@@ -960,7 +1055,7 @@ func TestUpdateContact_Conflict(t *testing.T) {
 	h := newHarness(t)
 	c := h.people.put(contacts.Contact{GivenName: testGivenName})
 	h.people.setErr("Update", contacts.ErrConflict)
-	h.fail("update_contact", map[string]any{argResourceName: c.ResourceName, argGivenName: "Bea"}, "contact changed, re-read it")
+	h.fail("update_contact", map[string]any{argResourceName: c.ResourceName, argGivenName: testGivenBea}, "contact changed, re-read it")
 
 	if n := h.people.callsOf("Update"); n != 1 {
 		t.Errorf("Update calls = %d, want 1 (no silent retry)", n)
@@ -973,11 +1068,11 @@ func TestDeleteContact(t *testing.T) {
 	h := newHarness(t)
 	c := h.people.put(contacts.Contact{GivenName: testGivenName})
 
-	var out DeleteOutput
+	var out BatchOutput
 
-	h.ok("delete_contact", map[string]any{argResourceName: c.ResourceName}, &out)
+	h.ok("delete_contact", map[string]any{argResourceNames: []string{c.ResourceName}, argDryRun: false}, &out)
 
-	if !out.Deleted || out.ResourceName != c.ResourceName {
+	if len(out.Results) != 1 || out.Results[0].Status != itemDeleted || out.Results[0].ResourceName != c.ResourceName {
 		t.Errorf("out = %+v", out)
 	}
 
@@ -985,7 +1080,11 @@ func TestDeleteContact(t *testing.T) {
 		t.Error("contact still stored")
 	}
 
-	h.fail("delete_contact", map[string]any{argResourceName: c.ResourceName}, "contact not found")
+	h.ok("delete_contact", map[string]any{argResourceNames: []string{c.ResourceName}, argDryRun: false}, &out)
+
+	if out.Results[0].Status != itemNotFound || out.Results[0].Error != "contact not found" {
+		t.Errorf("second delete = %+v, want not_found", out.Results[0])
+	}
 }
 
 func TestListContacts_PageSizeClamp(t *testing.T) {
@@ -1057,10 +1156,10 @@ func TestRateLimitedToolError(t *testing.T) {
 		t.Errorf("Update calls = %d, want 1", n)
 	}
 	// Reads use their own bucket.
-	h.ok("get_contact", map[string]any{argResourceName: c.ResourceName}, nil)
+	h.ok("get_contact", map[string]any{argResourceNames: []string{c.ResourceName}}, nil)
 
-	h.people.setErr("Get", contacts.RateLimitedError{RetryAfter: 1500 * time.Millisecond})
-	h.fail("get_contact", map[string]any{argResourceName: c.ResourceName}, "rate limited, retry after 2s")
+	h.people.setErr("BatchGet", contacts.RateLimitedError{RetryAfter: 1500 * time.Millisecond})
+	h.fail("get_contact", map[string]any{argResourceNames: []string{c.ResourceName}}, "rate limited, retry after 2s")
 }
 
 func TestUpstreamAuthMessage(t *testing.T) {
@@ -1070,8 +1169,8 @@ func TestUpstreamAuthMessage(t *testing.T) {
 	h.factory.setErr(contacts.ErrUpstreamAuth)
 	h.fail(toolSearchContacts, map[string]any{argQuery: "a"}, "Google access was revoked; reconnect this connector")
 	h.factory.setErr(nil)
-	h.people.setErr("Get", fmt.Errorf("people get: %w", contacts.ErrUpstreamAuth))
-	h.fail("get_contact", map[string]any{argResourceName: testResourceName}, "Google access was revoked; reconnect this connector")
+	h.people.setErr("BatchGet", fmt.Errorf("people batch get: %w", contacts.ErrUpstreamAuth))
+	h.fail("get_contact", map[string]any{argResourceNames: []string{testResourceName}}, "Google access was revoked; reconnect this connector")
 }
 
 func TestContactGroups(t *testing.T) {
@@ -1367,8 +1466,9 @@ func TestResourceNames_RejectedBeforeGoogle(t *testing.T) {
 
 	h := newHarness(t)
 	for _, rn := range []string{"people/me", "people/c1?x=1", "people/../x"} {
-		h.fail("get_contact", map[string]any{argResourceName: rn}, `resource_name must look like "people/c123"`)
-		h.fail("delete_contact", map[string]any{argResourceName: rn}, `resource_name must look like "people/c123"`)
+		h.fail("get_contact", map[string]any{argResourceNames: []string{rn}}, `resource_names[0] must look like "people/c123"`)
+		h.fail("delete_contact", map[string]any{argResourceNames: []string{testResourceName, rn}, argDryRun: false},
+			`resource_names[1] must look like "people/c123"`)
 		h.fail("update_contact", map[string]any{argResourceName: rn, argGivenName: "X"}, `resource_name must look like "people/c123"`)
 		h.fail("modify_contact_group_members", map[string]any{argGroup: "contactGroups/abc", argAdd: []string{rn}},
 			`resource_name must look like "people/c123"`)
@@ -1376,10 +1476,19 @@ func TestResourceNames_RejectedBeforeGoogle(t *testing.T) {
 
 	wantGroup := `group resource name must look like "contactGroups/abc"`
 	h.fail("modify_contact_group_members", map[string]any{argGroup: testBadGroupResourceName, argAdd: []string{testResourceName}}, wantGroup)
-	h.fail("create_contact", map[string]any{argGivenName: "A", "groups": []string{"contactGroups/a?b=1"}}, wantGroup)
 	h.fail("upsert_contact_by_email", map[string]any{argEmail: "a@x.io", argGroup: "contactGroups/a/b"}, wantGroup)
 
-	for _, m := range []string{"Get", "Delete", "Update", "ModifyMembers", "Create", "Search", "ListGroups"} {
+	// A bad group in a create item fails that item only, so no Google call may
+	// have happened for the others either: this one has no other item.
+	var out BatchOutput
+
+	h.ok("create_contact", map[string]any{argItems: []map[string]any{{argGivenName: "A", argGroups: []string{"contactGroups/a?b=1"}}}}, &out)
+
+	if len(out.Results) != 1 || out.Results[0].Status != itemFailed || out.Results[0].Error != wantGroup {
+		t.Errorf("create with a bad group = %+v, want an item error %q", out.Results, wantGroup)
+	}
+
+	for _, m := range []string{"Get", "BatchGet", "Delete", "BatchDelete", "Update", "ModifyMembers", "Create", "BatchCreate", "Search", "ListGroups"} {
 		if n := h.people.callsOf(m); n != 0 {
 			t.Errorf("%s called %d times for an invalid resource name", m, n)
 		}
