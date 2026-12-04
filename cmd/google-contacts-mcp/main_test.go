@@ -39,8 +39,8 @@ func TestRun_Version(t *testing.T) {
 		t.Fatalf("exit = %d, stderr = %q", code, errOut.String())
 	}
 
-	if got := out.String(); got != "dev\n" {
-		t.Errorf("stdout = %q, want %q", got, "dev\n")
+	if got, want := out.String(), appVersion()+"\n"; got != want || got == "\n" {
+		t.Errorf("stdout = %q, want %q", got, want)
 	}
 }
 
@@ -177,6 +177,45 @@ func TestRun_Disconnect(t *testing.T) {
 
 	if !strings.Contains(errOut.String(), "not found") || out.Len() != 0 {
 		t.Errorf("stdout = %q, stderr = %q; want not found", out.String(), errOut.String())
+	}
+}
+
+func TestRun_UnknownCommandListsAll(t *testing.T) {
+	t.Parallel()
+
+	var out, errOut bytes.Buffer
+	if code := run([]string{"bogus"}, noEnv, &out, &errOut); code != exitFailure {
+		t.Fatalf("exit = %d, want %d", code, exitFailure)
+	}
+
+	for _, cmd := range allCommands {
+		if !strings.Contains(errOut.String(), cmd) {
+			t.Errorf("stderr %q does not list %q", errOut.String(), cmd)
+		}
+	}
+}
+
+// TestAllCommands_DispatchedAndInUsage checks that every listed command is
+// one run dispatches, and that the help names it.
+func TestAllCommands_DispatchedAndInUsage(t *testing.T) {
+	t.Parallel()
+
+	var usage bytes.Buffer
+
+	config.Usage(&usage)
+
+	for _, cmd := range allCommands {
+		var out, errOut bytes.Buffer
+
+		run([]string{cmd, "extra", "arguments"}, noEnv, &out, &errOut)
+
+		if strings.Contains(errOut.String(), "unknown command") {
+			t.Errorf("%s: run answers %q", cmd, errOut.String())
+		}
+
+		if !strings.Contains(usage.String(), cmd) {
+			t.Errorf("usage does not name %q", cmd)
+		}
 	}
 }
 

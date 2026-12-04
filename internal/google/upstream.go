@@ -37,7 +37,9 @@ const (
 	// expired refresh token (RFC 6749 §5.2).
 	oauthErrInvalidGrant = "invalid_grant"
 	// refreshTimeout bounds one token refresh; it runs detached from the
-	// caller's context because concurrent requests share its result.
+	// caller's context because concurrent requests share its result. It is
+	// well under the server's drain, so a refresh started before the stop
+	// ends inside it.
 	refreshTimeout = 30 * time.Second
 	// defaultHTTPTimeout bounds any Google call when the caller gives no client.
 	defaultHTTPTimeout = 30 * time.Second
@@ -61,7 +63,13 @@ const (
 	// reasonGoogleRevoked is the "user disconnected" log reason when Google
 	// reports the grant revoked or expired.
 	reasonGoogleRevoked = "google_revoked"
+	// redacted replaces the client secret wherever the config is printed.
+	redacted = "[redacted]"
 )
+
+// ErrShuttingDown refuses a token refresh asked once the server's stop has
+// started. The tools word it as Google unreachable: retry later.
+var ErrShuttingDown = errors.New("server shutting down: no new token refresh")
 
 // Scopes are the Google scopes requested at consent: identity to map the user
 // to a store row, plus full contacts access.
@@ -69,14 +77,49 @@ var Scopes = []string{"openid", "email", ScopeContacts}
 
 // UpstreamConfig configures the Google side. Zero Endpoint, PeopleBaseURL and
 // RevokeURL select the production Google endpoints; tests override them.
+// Printing or logging it never shows ClientSecret.
 type UpstreamConfig struct {
 	ClientID, ClientSecret, RedirectURL string
 	Endpoint                            oauth2.Endpoint
 	PeopleBaseURL, RevokeURL            string
 	// OnPeopleCall observes every People API call; nil disables it.
 	OnPeopleCall CallHook
+	// UserAgent is sent on every call to Google: the binary and its version
+	// ("google-contacts-mcp/v1.2.3"), never a user. Empty keeps Go's default.
+	UserAgent string
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
+	// Draining closes when the server's stop starts: no token refresh
+	// starts after that. Nil (nullable) never refuses one.
+	Draining <-chan struct{}
+}
+
+// String implements fmt.Stringer without the client secret, so %v and %+v
+// of the config are safe to log.
+func (c UpstreamConfig) String() string {
+	return fmt.Sprintf("google.UpstreamConfig{ClientID:%q ClientSecret:%s RedirectURL:%q AuthURL:%q TokenURL:%q "+
+		"PeopleBaseURL:%q RevokeURL:%q UserAgent:%q}",
+		c.ClientID, redacted, c.RedirectURL, c.Endpoint.AuthURL, c.Endpoint.TokenURL,
+		c.PeopleBaseURL, c.RevokeURL, c.UserAgent)
+}
+
+// GoString implements fmt.GoStringer without the client secret, for %#v.
+func (c UpstreamConfig) GoString() string {
+	return c.String()
+}
+
+// LogValue implements slog.LogValuer without the client secret.
+func (c UpstreamConfig) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("client_id", c.ClientID),
+		slog.String("client_secret", redacted),
+		slog.String("redirect_url", c.RedirectURL),
+		slog.String("auth_url", c.Endpoint.AuthURL),
+		slog.String("token_url", c.Endpoint.TokenURL),
+		slog.String("people_base_url", c.PeopleBaseURL),
+		slog.String("revoke_url", c.RevokeURL),
+		slog.String("user_agent", c.UserAgent),
+	)
 }
 
 // Upstream owns the Google OAuth client and every user's Google token source.
@@ -91,12 +134,20 @@ type Upstream struct {
 
 	// refreshes allows one in-flight refresh per user id.
 	refreshes singleflight.Group
+	// flights counts refreshes still running, so the stop can wait for their
+	// saves before the store closes.
+	flights flightTracker
+	// draining closes when the stop starts: no token refresh starts after
+	// that. Nil (nullable) never closes.
+	draining <-chan struct{}
 	// warmed holds the user ids whose search cache was warmed in this process.
 	warmed sync.Map
 }
 
 // NewUpstream returns an Upstream. A nil httpClient gets a client with a
-// default timeout.
+// default timeout. The Upstream uses a copy of the client that never follows
+// redirects and, with cfg.UserAgent set, sends it; the caller's client is
+// left as is.
 func NewUpstream(cfg UpstreamConfig, st *store.Store, httpClient *http.Client) *Upstream {
 	if cfg.Endpoint == (oauth2.Endpoint{}) {
 		cfg.Endpoint = googleoauth.Endpoint
@@ -113,6 +164,18 @@ func NewUpstream(cfg UpstreamConfig, st *store.Store, httpClient *http.Client) *
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
 	}
+
+	own := *httpClient
+	// A redirect answer comes back as is and fails as any non-2xx answer:
+	// oauth2.Transport would put the user's bearer on the next hop, and a 307
+	// from the token endpoint would resend the client secret.
+	own.CheckRedirect = NoRedirect
+
+	if cfg.UserAgent != "" {
+		own.Transport = UserAgentTransport(httpClient.Transport, cfg.UserAgent)
+	}
+
+	httpClient = &own
 
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -132,6 +195,75 @@ func NewUpstream(cfg UpstreamConfig, st *store.Store, httpClient *http.Client) *
 		http:      httpClient,
 		onCall:    cfg.OnPeopleCall,
 		log:       cfg.Logger,
+		draining:  cfg.Draining,
+	}
+}
+
+// flightTracker counts running refreshes. Unlike sync.WaitGroup, it allows a
+// flight to start from zero while wait is blocked: a request still draining at
+// shutdown may start one.
+type flightTracker struct {
+	mu     sync.Mutex
+	active int
+	// idle is closed when active drops to zero; nil while nobody waits.
+	idle chan struct{}
+}
+
+func (f *flightTracker) start() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.active++
+}
+
+func (f *flightTracker) done() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.active--
+	if f.active == 0 && f.idle != nil {
+		close(f.idle)
+		f.idle = nil
+	}
+}
+
+func (f *flightTracker) wait(ctx context.Context) error {
+	for {
+		f.mu.Lock()
+		if f.active == 0 {
+			f.mu.Unlock()
+			return nil
+		}
+
+		if f.idle == nil {
+			f.idle = make(chan struct{})
+		}
+
+		idle := f.idle
+		f.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-idle:
+		}
+	}
+}
+
+// Wait blocks until every running token refresh has finished, or until ctx
+// is done. Call it once the servers stopped and before closing the store, so
+// no refresh saves into a closed store.
+func (u *Upstream) Wait(ctx context.Context) error {
+	return u.flights.wait(ctx)
+}
+
+// isDraining reports whether the server's stop has started.
+func (u *Upstream) isDraining() bool {
+	select {
+	case <-u.draining:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -204,8 +336,9 @@ func (u *Upstream) People(ctx context.Context, userID string) (contacts.People, 
 	}
 
 	client := &http.Client{
-		Transport: &oauth2.Transport{Source: src, Base: base},
-		Timeout:   u.http.Timeout,
+		Transport:     &oauth2.Transport{Source: src, Base: base},
+		CheckRedirect: u.http.CheckRedirect,
+		Timeout:       u.http.Timeout,
 	}
 
 	svc, err := people.NewService(ctx, option.WithEndpoint(u.peopleURL), option.WithHTTPClient(client))
@@ -267,6 +400,12 @@ func (u *Upstream) refreshOnce(ctx context.Context, userID, rejected string) (to
 
 	if stored.Valid() && (rejected == "" || stored.AccessToken != rejected) {
 		return stored, true, nil
+	}
+
+	// Once the stop has started, no token refresh starts: a refresh still
+	// running then began before it and ends within refreshTimeout.
+	if u.isDraining() {
+		return nil, true, ErrShuttingDown
 	}
 
 	fresh, err := u.oauth.TokenSource(u.oauthContext(ctx), &oauth2.Token{RefreshToken: stored.RefreshToken}).Token()
@@ -370,6 +509,11 @@ func (s *userTokenSource) forceRefresh(rejected string) (*oauth2.Token, error) {
 // in this process share one call to Google.
 func (s *userTokenSource) shared(rejected string) (*oauth2.Token, error) {
 	v, err, _ := s.up.refreshes.Do(s.userID, func() (any, error) {
+		// Counted before refreshOnce checks draining, so Wait, which runs
+		// after draining closed, sees every flight that may call Google.
+		s.up.flights.start()
+		defer s.up.flights.done()
+
 		return s.up.refresh(s.ctx, s.userID, rejected)
 	})
 	if err != nil {
@@ -427,6 +571,9 @@ func (c *clientTokenSource) forceRefresh() error {
 
 	tok, err := c.base.forceRefresh(rejected)
 	if err != nil {
+		// Drop the rejected token so later Token calls ask the store again.
+		c.tok = nil
+
 		return err
 	}
 

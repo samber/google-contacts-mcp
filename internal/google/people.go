@@ -507,9 +507,11 @@ func mapGroupWriteError(op string, err error) error {
 // before Google answered.
 var errNoAnswer = errors.New("no answer before the connection closed or timed out")
 
-// transportCause returns the network-level reason a call got no answer from
-// Google, or nil when err is something else. The result never wraps a
-// *url.Error, whose text holds the request URL.
+// transportCause returns the reason a call got no answer from Google: a
+// network failure, or a token refresh refused at shutdown (the call never
+// left, and a retry reaches the next process). It is nil when err is
+// something else. The result never wraps a *url.Error, whose text holds the
+// request URL.
 func transportCause(err error) error {
 	var (
 		dnsErr *net.DNSError
@@ -517,6 +519,8 @@ func transportCause(err error) error {
 		uerr   *url.Error
 	)
 	switch {
+	case errors.Is(err, ErrShuttingDown):
+		return ErrShuttingDown
 	case errors.As(err, &dnsErr):
 		return dnsErr
 	case errors.As(err, &opErr):

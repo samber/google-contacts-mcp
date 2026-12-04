@@ -36,6 +36,10 @@ export const INACTIVITY_DAYS = 180;
 /** Public contact address for privacy and terms questions. */
 export const OPERATOR_EMAIL = 'hello@samuel-berthe.fr';
 
+/** Branding rule: "Google" is used descriptively only. This sentence appears in the footer and on the privacy page. */
+export const NOT_AFFILIATED =
+  'Google Contacts MCP is an independent open source project, not affiliated with or endorsed by Google.';
+
 export type ToolGroup = 'find' | 'write' | 'label';
 
 export type Tool = {
@@ -129,4 +133,4 @@ export const FAQ: readonly FaqEntry[] = [
 ];
 
 /** Date (YYYY-MM-DD) of the last change to the privacy policy or the terms. Update it with every edit of either page. */
-export const LEGAL_UPDATED = '2026-12-01';
+export const LEGAL_UPDATED = '2026-12-03';

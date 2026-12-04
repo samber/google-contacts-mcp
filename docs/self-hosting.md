@@ -23,7 +23,9 @@ The server listens on `127.0.0.1:8080`, stores its database in `./data/google-co
 
 Plain `http` is accepted only for `localhost` and `127.0.0.1`. Claude and ChatGPT connect from their own cloud, so they cannot reach a server on your laptop: to try them, expose the server through an HTTPS tunnel and use the tunnel URL as `--base-url`, or deploy it on a server with a public HTTPS address.
 
-No prebuilt binary or Docker image is published today: build with `go install` or `go build ./cmd/google-contacts-mcp` (`CGO_ENABLED=0` works); `make build` only checks that every package compiles.
+No prebuilt binary or Docker image is published today: build with `go install`, `go build ./cmd/google-contacts-mcp` (`CGO_ENABLED=0` works) or `make build`.
+
+**Version.** `google-contacts-mcp version` prints the build's version, and every call to Google sends it in the User-Agent (`google-contacts-mcp/<version>`). `make build` writes `dist/google-contacts-mcp` stamped with `git describe --tags --always --dirty`; override it with `make build VERSION=v1.2.3`. With plain `go build`, stamp it yourself: `go build -ldflags "-X main.version=v1.2.3" ./cmd/google-contacts-mcp`. An unstamped binary reports the module version Go recorded: `go install ...@v1.2.3` gives `v1.2.3`, and a plain `go build` in a git checkout gives the pseudo-version Go 1.24 and later record (`v0.0.0-<date>-<commit>`, or one based on the last tag, with `+dirty` for uncommitted changes). Only when Go recorded no module version does it report the first 12 characters of the git commit (with `-dirty`), else `dev`.
 
 ## Commands
 
@@ -40,10 +42,11 @@ Flags come before positional arguments, for example `google-contacts-mcp disconn
 ## Deploys and shutdown
 
 - Stop the old instance before you start the new one. Rate limits and token refreshes are coordinated inside one process only, so two processes on one database would each grant users a full budget and refresh their Google tokens on their own. Most PaaS hosts overlap old and new instances during a deploy by default; switch that off (stop-then-start, or a single-instance deploy strategy).
-- Give the process a kill grace period longer than 15 seconds after `SIGTERM`. On shutdown the server drains requests for up to 15 seconds, then writes the batched last-use dates and closes the database. A shorter grace (Fly.io defaults to 5 s, Cloud Run to 10 s) can cut a tool call short and lose those dates, which the 180-day inactivity purge reads.
+- Give the process a kill grace period longer than 1 minute after `SIGTERM`: on `SIGTERM` or `SIGINT` the server stops within 1 minute. It stops accepting connections, its background jobs stop taking new work, and it ends the open MCP notification streams (`subscriptions/listen`; clients reopen them on the next instance) at once. From then on no Google token refresh starts: a tool call that needs one fails with a retry-later error. Requests in flight run to their end. A token refresh already running began before the signal and ends within 30 s, inside the drain. After 55 s the server cancels the requests still running and waits up to 5 s for them to return. The jobs then end, the server waits for any token refresh still running, writes the batched last-use dates and closes the database. The process exits with status 0 after a clean stop, and 1 when it had to cancel requests. A second `SIGTERM` or `SIGINT` during the stop ends the process at once, without the steps left. A shorter grace (Fly.io defaults to 5 s, Cloud Run to 10 s) can cut a tool call short and lose those dates, which the 180-day inactivity purge reads.
 - `serve`, `rekey` and `disconnect` refuse to open a database that records a migration the binary does not embed, with an error naming the file: an older binary does not run on a database a newer one migrated. Run the newer build again or restore a backup made with the older one; never delete the file.
 - **Upgrading to the shared authorization server** (the first release after v1.0.0). Back up the database first: the first start migrates it one way (`003_mcpauth_switch.sql`), and the previous binary refuses the migrated file. Then expect:
   - One reconnect. The migration keeps the users, their Google tokens and the clients registered through DCR, and drops every token issued to assistants, every sign-in in progress and the cached client documents. Every user then re-authorizes their assistant once (consent page, then Google). If your `--base-url` was already an origin, nobody removes or re-adds a connector.
+  - `serve` now requires `--site-url` (`SITE_URL`), the website `GET /` redirects to. Without it, `serve` fails at startup.
   - A `--base-url` with a path was accepted before and now fails at startup. Give the origin alone, such as `https://contacts.example.com`. Moving to an origin changes 2 URLs. The Google redirect URI is `<base-url>/oauth/google/callback`: register the new one on your OAuth client in the Google Cloud console. The MCP URL is `<base-url>/mcp`: every user must update the connector URL in their assistant.
   - Metrics are prefixed `google_contacts_mcp_` instead of `gcmcp_`: update dashboards and alerts. `oauth_client_auth_total`, `oauth_key_set_fetches_total` and `oauth_documents_refused_total` are new (see [Metrics](#metrics)).
   - Authorization log messages start with `mcpauth:`, and Google sign-in ones with `googleauth:`, instead of `oauth:`: update alerts keyed on them.
@@ -72,12 +75,12 @@ Every flag can also be set with an environment variable of the same name, upperc
 | `--metrics-password-file` | `METRICS_PASSWORD_FILE` | none                                                    | File holding the basic-auth password. Safer than passing it on the command line. Cannot be combined with `--metrics-password`.                                                           |
 | `--rate-limit-reads`      | `RATE_LIMIT_READS`      | `120`                                                   | Read tool calls per user per minute.                                                                                                                                                     |
 | `--rate-limit-writes`     | `RATE_LIMIT_WRITES`     | `30`                                                    | Write tool calls per user per minute.                                                                                                                                                    |
-| `--site-url`              | `SITE_URL`              | none                                                    | Website URL. `GET /` redirects to it with a 302. Without it, `/` answers 404. Must be `https`, or `http` on `localhost`.                                                                 |
+| `--site-url`              | `SITE_URL`              | required for `serve`                                    | Website URL. `GET /` redirects to it with a 302. Must be `https`, or `http` on `localhost`.                                                                                              |
 | `--openai-apps-challenge` | `OPENAI_APPS_CHALLENGE` | none                                                    | OpenAI domain-verification token, served as plain text at `/.well-known/openai-apps-challenge`. Without it, that path answers 404. See [directory submissions](directory-submission.md). |
 
 Required values per command:
 
-- `serve`: `--base-url`, `--db-path`, `--google-client-id`, `GOOGLE_CLIENT_SECRET`, `ENCRYPTION_KEYS`.
+- `serve`: `--base-url`, `--site-url`, `--db-path`, `--google-client-id`, `GOOGLE_CLIENT_SECRET`, `ENCRYPTION_KEYS`.
 - `disconnect`: `--db-path`, `--google-client-id`, `GOOGLE_CLIENT_SECRET`, `ENCRYPTION_KEYS`. The client id and secret revoke the grant at Google.
 - `rekey`: `--db-path`, `ENCRYPTION_KEYS`.
 
@@ -150,6 +153,6 @@ The database lives on your volume, so your backups hold this data until they exp
 
 ## Website
 
-`GET /` redirects to `--site-url`; without it, `/` answers 404. The `site/` directory holds the Astro site of the hosted instance (landing page, privacy policy, terms), which you can adapt. Publish your own privacy policy: it must match what the server stores (see [What the server stores](#what-the-server-stores)), and Google's verification looks for it and for your home page on your verified domain.
+`GET /` redirects to `--site-url`, which `serve` requires. The `site/` directory holds the Astro site of the hosted instance (landing page, privacy policy, terms), which you can adapt. Publish your own privacy policy: it must match what the server stores (see [What the server stores](#what-the-server-stores)), and Google's verification looks for it and for your home page on your verified domain.
 
 Once the server runs, connect your assistant as described in [Connect Claude and ChatGPT](../README.md#1-connect-claude-and-chatgpt).

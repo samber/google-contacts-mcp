@@ -48,6 +48,8 @@ const (
 	schemeHTTP = "http"
 	// allowedDomainsSep separates entries of --allowed-domains.
 	allowedDomainsSep = ","
+	// redacted replaces every secret wherever a Config is printed or logged.
+	redacted = "[redacted]"
 )
 
 // Flag names, also used to derive env var names and error messages.
@@ -102,13 +104,81 @@ type Config struct {
 	MetricsPassword string
 	RateLimitReads  int
 	RateLimitWrites int
-	// SiteURL is where GET / redirects; nil (nullable) when no website is configured.
+	// SiteURL is where GET / redirects; required by serve, may be nil
+	// (nullable) for the other commands.
 	SiteURL *url.URL
 	// OpenAIAppsChallenge is the domain-verification token served at
 	// /.well-known/openai-apps-challenge; empty (nullable) serves nothing.
 	OpenAIAppsChallenge string
 	// Args holds the positional arguments left after the flags.
 	Args []string
+}
+
+// String implements fmt.Stringer without the secrets, so %v and %+v of a
+// Config are safe to log. It prints the LogValue fields.
+func (c Config) String() string {
+	var b strings.Builder
+
+	b.WriteString("config.Config{")
+
+	for i, a := range c.logAttrs() {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+
+		b.WriteString(a.String())
+	}
+
+	b.WriteByte('}')
+
+	return b.String()
+}
+
+// GoString implements fmt.GoStringer without the secrets, for %#v.
+func (c Config) GoString() string {
+	return c.String()
+}
+
+// LogValue implements slog.LogValuer without the secrets.
+func (c Config) LogValue() slog.Value {
+	return slog.GroupValue(c.logAttrs()...)
+}
+
+// logAttrs lists the fields String and LogValue show. A field missing here
+// is never printed, so a new secret stays hidden until listed as redacted.
+func (c Config) logAttrs() []slog.Attr {
+	return []slog.Attr{
+		slog.String("base_url", printedURL(c.BaseURL)),
+		slog.String("listen", c.Listen),
+		slog.String("db_path", c.DBPath),
+		slog.String("google_client_id", c.GoogleClientID),
+		slog.String("google_client_secret", redacted),
+		slog.String("encryption_keys", redacted),
+		slog.Any("allowed_domains", c.AllowedDomains),
+		slog.Bool("enable_dcr", c.EnableDCR),
+		slog.String("log_level", c.LogLevel.String()),
+		slog.Bool("metrics", c.Metrics),
+		slog.String("metrics_path", c.MetricsPath),
+		slog.String("metrics_listen", c.MetricsListen),
+		slog.String("metrics_user", c.MetricsUser),
+		slog.String("metrics_password", redacted),
+		slog.Int("rate_limit_reads", c.RateLimitReads),
+		slog.Int("rate_limit_writes", c.RateLimitWrites),
+		slog.String("site_url", printedURL(c.SiteURL)),
+		slog.String("openai_apps_challenge", c.OpenAIAppsChallenge),
+		// A count only: an argument can be a user's e-mail address.
+		slog.Int("args", len(c.Args)),
+	}
+}
+
+// printedURL renders u for String and LogValue: empty when nil, any
+// userinfo password masked.
+func printedURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+
+	return u.Redacted()
 }
 
 // EnvName returns the env var read for a flag: the flag name in upper snake case.
@@ -187,13 +257,13 @@ func newFlagSet(getenv func(string) string, r *raw) (*flag.FlagSet, error) {
 	str(&r.metricsPasswordFile, flagMetricsPasswordFile, "", "file holding the metrics basic-auth password")
 	integer(&r.rateLimitReads, flagRateLimitReads, defaultRateLimitReads, "per-user reads per minute")
 	integer(&r.rateLimitWrites, flagRateLimitWrites, defaultRateLimitWrites, "per-user writes per minute")
-	str(&r.siteURL, flagSiteURL, "", "website URL that GET / redirects to (empty: / answers 404)")
+	str(&r.siteURL, flagSiteURL, "", "website URL that GET / redirects to (required)")
 	str(&r.openAIAppsChallenge, flagOpenAIAppsChallenge, "", "OpenAI domain-verification token served at /.well-known/openai-apps-challenge (empty: 404)")
 
 	return fs, errors.Join(errs...)
 }
 
-// Usage writes the flag list and env-only secrets to w.
+// Usage writes the subcommands, the flag list and the env-only secrets to w.
 func Usage(w io.Writer) {
 	fs, err := newFlagSet(func(string) string { return "" }, &raw{})
 	if err != nil {
@@ -201,12 +271,17 @@ func Usage(w io.Writer) {
 		return
 	}
 
+	_, _ = fmt.Fprintf(w, "Commands: %s\n\n", commandsUsage)
+
 	fs.SetOutput(w)
 	fs.PrintDefaults()
 
 	_, _ = fmt.Fprint(w, "\nEvery flag also reads an env var named after it in upper snake case (--db-path: DB_PATH); the flag wins.\n")
 	_, _ = fmt.Fprintf(w, "Env only (required): %s, %s\n", envGoogleClientSecret, envEncryptionKeys)
 }
+
+// commandsUsage lists every subcommand with its arguments, for Usage.
+const commandsUsage = "serve (default), genkey, rekey, disconnect <email|google-sub>, version"
 
 // Subcommands that read configuration. genkey and version need none.
 const (
@@ -218,6 +293,7 @@ const (
 // Keys of the values a command may require; flags carry a "--" prefix in errors.
 const (
 	reqBaseURL            = "--" + flagBaseURL
+	reqSiteURL            = "--" + flagSiteURL
 	reqDBPath             = "--" + flagDBPath
 	reqGoogleClientID     = "--" + flagGoogleClientID
 	reqGoogleClientSecret = envGoogleClientSecret
@@ -236,7 +312,7 @@ type commandSpec struct {
 
 var commandSpecs = map[string]commandSpec{
 	CmdServe: {required: []string{
-		reqBaseURL, reqDBPath, reqGoogleClientID, reqGoogleClientSecret,
+		reqBaseURL, reqSiteURL, reqDBPath, reqGoogleClientID, reqGoogleClientSecret,
 		reqEncryptionKeys,
 	}},
 	CmdRekey: {required: []string{reqDBPath, reqEncryptionKeys}},
@@ -366,6 +442,7 @@ func validateArgs(cmd string, spec commandSpec, args []string) []error {
 func validateRequired(spec commandSpec, r *raw, cfg Config) []error {
 	values := map[string]string{
 		reqBaseURL:            r.baseURL,
+		reqSiteURL:            strings.TrimSpace(r.siteURL),
 		reqDBPath:             cfg.DBPath,
 		reqGoogleClientID:     cfg.GoogleClientID,
 		reqGoogleClientSecret: cfg.GoogleClientSecret,

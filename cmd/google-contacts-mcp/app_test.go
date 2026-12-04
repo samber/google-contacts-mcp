@@ -53,8 +53,14 @@ type testApp struct {
 	srv    *httptest.Server
 	google *googletest.Server
 	st     *store.Store
+	// outer serves the fake Google under fakeGooglePrefix and the app
+	// elsewhere; a test may add a People API route of its own.
+	outer *http.ServeMux
 	// app serves every path but the fake Google's; restart replaces it.
 	app atomic.Pointer[http.Handler]
+	// endStreams closes the built app's tools.Deps.Draining: it ends the
+	// long-lived MCP streams.
+	endStreams func()
 }
 
 // newTestApp builds the server serve builds, at a new httptest URL, with the
@@ -63,14 +69,13 @@ type testApp struct {
 func newTestApp(t *testing.T, opts mcpauth.Config) *testApp {
 	t.Helper()
 
-	a := &testApp{}
-	outer := http.NewServeMux()
-	a.srv = httptest.NewServer(outer)
+	a := &testApp{outer: http.NewServeMux()}
+	a.srv = httptest.NewServer(a.outer)
 	t.Cleanup(a.srv.Close)
 
 	a.google = googletest.New(t, a.srv.URL+fakeGooglePrefix)
-	outer.Handle(fakeGooglePrefix+"/", http.StripPrefix(fakeGooglePrefix, a.google.Handler()))
-	outer.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	a.outer.Handle(fakeGooglePrefix+"/", http.StripPrefix(fakeGooglePrefix, a.google.Handler()))
+	a.outer.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		(*a.app.Load()).ServeHTTP(w, r)
 	}))
 
@@ -98,9 +103,13 @@ func (a *testApp) restart(t *testing.T, opts mcpauth.Config) {
 		log = slog.New(slog.DiscardHandler)
 	}
 
+	draining, endStreams := newDraining()
+	a.endStreams = endStreams
+
 	built, err := newApp(appDeps{
 		cfg: config.Config{
-			BaseURL: base, GoogleClientID: googletest.ClientID, GoogleClientSecret: googletest.ClientSecret,
+			BaseURL: base, SiteURL: &url.URL{Scheme: "https", Host: "site.example.com"},
+			GoogleClientID: googletest.ClientID, GoogleClientSecret: googletest.ClientSecret,
 			EnableDCR: opts.EnableDCR, RateLimitReads: testRateLimit, RateLimitWrites: testRateLimit,
 		},
 		auth:      opts,
@@ -110,6 +119,7 @@ func (a *testApp) restart(t *testing.T, opts mcpauth.Config) {
 		idTokens:  a.google.Verifier(),
 		log:       log,
 		metrics:   obs.NewMetrics(prometheus.NewRegistry()),
+		draining:  draining,
 	})
 	if err != nil {
 		t.Fatalf("newApp: %v", err)
@@ -309,10 +319,18 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 func listContactGroups(t *testing.T, a *testApp, token string) error {
 	t.Helper()
 
+	return listContactGroupsAt(t, a.srv.URL+"/mcp", token)
+}
+
+// listContactGroupsAt is listContactGroups against the MCP endpoint at
+// endpoint.
+func listContactGroupsAt(t *testing.T, endpoint, token string) error {
+	t.Helper()
+
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
 
 	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{
-		Endpoint: a.srv.URL + "/mcp", HTTPClient: &http.Client{Transport: bearer{token: token}},
+		Endpoint: endpoint, HTTPClient: &http.Client{Transport: bearer{token: token}},
 		MaxRetries: -1, DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
