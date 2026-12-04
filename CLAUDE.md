@@ -100,6 +100,7 @@ Other `make` targets: `build` (compiles every package, then writes `dist/google-
 ## Conventions
 
 - Never log contact data, tool arguments or results above `debug`. Never log tokens, codes, secrets or Google response bodies.
+  - A type holding a secret shows `[redacted]` in its `String`, `GoString` and `LogValue` (`config.Config`, `google.UpstreamConfig`), tested with `%v`, `%+v`, `%#v` and slog.
 - No magic numbers or strings inline: named constants, each with one-line "why" comment.
 - Never ignore error. Structured `slog` logging.
 - User deletion runs `deleteChildRows` (`internal/store/users.go`): the explicit `deleteUserChildren` list, then `mcpauth` `DeleteUserRows`, in one transaction. Add every new per-user table to the list.

@@ -48,6 +48,8 @@ const (
 	schemeHTTP = "http"
 	// allowedDomainsSep separates entries of --allowed-domains.
 	allowedDomainsSep = ","
+	// redacted replaces every secret wherever a Config is printed or logged.
+	redacted = "[redacted]"
 )
 
 // Flag names, also used to derive env var names and error messages.
@@ -110,6 +112,72 @@ type Config struct {
 	OpenAIAppsChallenge string
 	// Args holds the positional arguments left after the flags.
 	Args []string
+}
+
+// String implements fmt.Stringer without the secrets, so %v and %+v of a
+// Config are safe to log. It prints the LogValue fields.
+func (c Config) String() string {
+	var b strings.Builder
+
+	b.WriteString("config.Config{")
+
+	for i, a := range c.logAttrs() {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+
+		b.WriteString(a.String())
+	}
+
+	b.WriteByte('}')
+
+	return b.String()
+}
+
+// GoString implements fmt.GoStringer without the secrets, for %#v.
+func (c Config) GoString() string {
+	return c.String()
+}
+
+// LogValue implements slog.LogValuer without the secrets.
+func (c Config) LogValue() slog.Value {
+	return slog.GroupValue(c.logAttrs()...)
+}
+
+// logAttrs lists the fields String and LogValue show. A field missing here
+// is never printed, so a new secret stays hidden until listed as redacted.
+func (c Config) logAttrs() []slog.Attr {
+	return []slog.Attr{
+		slog.String("base_url", printedURL(c.BaseURL)),
+		slog.String("listen", c.Listen),
+		slog.String("db_path", c.DBPath),
+		slog.String("google_client_id", c.GoogleClientID),
+		slog.String("google_client_secret", redacted),
+		slog.String("encryption_keys", redacted),
+		slog.Any("allowed_domains", c.AllowedDomains),
+		slog.Bool("enable_dcr", c.EnableDCR),
+		slog.String("log_level", c.LogLevel.String()),
+		slog.Bool("metrics", c.Metrics),
+		slog.String("metrics_path", c.MetricsPath),
+		slog.String("metrics_listen", c.MetricsListen),
+		slog.String("metrics_user", c.MetricsUser),
+		slog.String("metrics_password", redacted),
+		slog.Int("rate_limit_reads", c.RateLimitReads),
+		slog.Int("rate_limit_writes", c.RateLimitWrites),
+		slog.String("site_url", printedURL(c.SiteURL)),
+		slog.String("openai_apps_challenge", c.OpenAIAppsChallenge),
+		slog.Any("args", c.Args),
+	}
+}
+
+// printedURL renders u for String and LogValue: empty when nil, any
+// userinfo password masked.
+func printedURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+
+	return u.Redacted()
 }
 
 // EnvName returns the env var read for a flag: the flag name in upper snake case.

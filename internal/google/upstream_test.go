@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -742,5 +743,62 @@ func TestCanceledCallerDoesNotAbortSharedRefresh(t *testing.T) {
 
 	if n := env.fake.tokenHits.Load(); n != 1 {
 		t.Errorf("token requests = %d, want 1", n)
+	}
+}
+
+// TestConfigPrintingRedactsSecret: printing or logging the config, or the
+// Upstream built from it, never shows the client secret and still shows the
+// other fields.
+func TestConfigPrintingRedactsSecret(t *testing.T) {
+	t.Parallel()
+
+	const secret = "printed-client-secret-0123456789"
+
+	cfg := UpstreamConfig{
+		ClientID:     "printed-client-id",
+		ClientSecret: secret,
+		RedirectURL:  "https://mcp.example.com/oauth/google/callback",
+		Endpoint: oauth2.Endpoint{ //nolint:gosec // G101: fake endpoint URLs, no credential
+			AuthURL:  "https://accounts.example.com/auth",
+			TokenURL: "https://accounts.example.com/token",
+		},
+		PeopleBaseURL: "https://people.example.com/",
+		RevokeURL:     "https://accounts.example.com/revoke",
+		UserAgent:     testUserAgent,
+	}
+	visible := []string{
+		cfg.ClientID, cfg.RedirectURL, cfg.Endpoint.AuthURL, cfg.Endpoint.TokenURL,
+		cfg.PeopleBaseURL, cfg.RevokeURL, cfg.UserAgent,
+	}
+
+	var logs bytes.Buffer
+
+	slog.New(slog.NewJSONHandler(&logs, nil)).Info("config", slog.Any("cfg", cfg))
+
+	outputs := map[string]string{
+		"%v":   fmt.Sprintf("%v", cfg),
+		"%+v":  fmt.Sprintf("%+v", cfg),
+		"%#v":  fmt.Sprintf("%#v", cfg),
+		"&%+v": fmt.Sprintf("%+v", &cfg),
+		"&%#v": fmt.Sprintf("%#v", &cfg),
+		"slog": logs.String(),
+	}
+	for name, out := range outputs {
+		if strings.Contains(out, secret) {
+			t.Errorf("%s leaks the client secret: %s", name, out)
+		}
+
+		for _, want := range visible {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s lacks %q: %s", name, want, out)
+			}
+		}
+	}
+
+	up := NewUpstream(cfg, nil, nil)
+	for _, verb := range []string{"%v", "%+v", "%#v"} {
+		if out := fmt.Sprintf(verb, up); strings.Contains(out, secret) {
+			t.Errorf("Upstream %s leaks the client secret: %s", verb, out)
+		}
 	}
 }

@@ -61,6 +61,8 @@ const (
 	// reasonGoogleRevoked is the "user disconnected" log reason when Google
 	// reports the grant revoked or expired.
 	reasonGoogleRevoked = "google_revoked"
+	// redacted replaces the client secret wherever the config is printed.
+	redacted = "[redacted]"
 )
 
 // Scopes are the Google scopes requested at consent: identity to map the user
@@ -69,6 +71,7 @@ var Scopes = []string{"openid", "email", ScopeContacts}
 
 // UpstreamConfig configures the Google side. Zero Endpoint, PeopleBaseURL and
 // RevokeURL select the production Google endpoints; tests override them.
+// Printing or logging it never shows ClientSecret.
 type UpstreamConfig struct {
 	ClientID, ClientSecret, RedirectURL string
 	Endpoint                            oauth2.Endpoint
@@ -80,6 +83,34 @@ type UpstreamConfig struct {
 	UserAgent string
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
+}
+
+// String implements fmt.Stringer without the client secret, so %v and %+v
+// of the config are safe to log.
+func (c UpstreamConfig) String() string {
+	return fmt.Sprintf("google.UpstreamConfig{ClientID:%q ClientSecret:%s RedirectURL:%q AuthURL:%q TokenURL:%q "+
+		"PeopleBaseURL:%q RevokeURL:%q UserAgent:%q}",
+		c.ClientID, redacted, c.RedirectURL, c.Endpoint.AuthURL, c.Endpoint.TokenURL,
+		c.PeopleBaseURL, c.RevokeURL, c.UserAgent)
+}
+
+// GoString implements fmt.GoStringer without the client secret, for %#v.
+func (c UpstreamConfig) GoString() string {
+	return c.String()
+}
+
+// LogValue implements slog.LogValuer without the client secret.
+func (c UpstreamConfig) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("client_id", c.ClientID),
+		slog.String("client_secret", redacted),
+		slog.String("redirect_url", c.RedirectURL),
+		slog.String("auth_url", c.Endpoint.AuthURL),
+		slog.String("token_url", c.Endpoint.TokenURL),
+		slog.String("people_base_url", c.PeopleBaseURL),
+		slog.String("revoke_url", c.RevokeURL),
+		slog.String("user_agent", c.UserAgent),
+	)
 }
 
 // Upstream owns the Google OAuth client and every user's Google token source.

@@ -40,7 +40,7 @@ Each instance is its own OAuth 2.1 authorization server toward MCP clients, buil
 ## Google tokens
 
 - Google access and refresh tokens are encrypted with AES-256-GCM under a rotatable keyring, bound to the user they belong to (the user id is the additional data). A copy of the database alone does not reveal them. Keys rotate with `genkey` and `rekey`.
-- Secrets are read from the environment only, never from flags: `ENCRYPTION_KEYS` and `GOOGLE_CLIENT_SECRET`.
+- Secrets are read from the environment only, never from flags: `ENCRYPTION_KEYS` and `GOOGLE_CLIENT_SECRET`. Printed or logged, the configuration types show `[redacted]` in place of these secrets and of the metrics password.
 - Each user has at most 1 refresh in flight in the process. A refresh changes the stored row only while it still holds the refresh token it used, so a new consent that lands mid-refresh is never overwritten.
 - When Google answers `invalid_grant` to a refresh (grant revoked or expired), the server deletes the user, unless a new consent replaced the grant meanwhile. The assistant then starts a new sign-in.
 - The server never forwards a token it issued to Google.

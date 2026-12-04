@@ -1,8 +1,11 @@
 package config
 
 import (
+	"bytes"
+	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -682,5 +685,83 @@ func TestUsage_ListsCommandsAndEnvRule(t *testing.T) {
 		if !strings.Contains(sb.String(), want) {
 			t.Errorf("Usage lacks %q:\n%s", want, sb.String())
 		}
+	}
+}
+
+// TestConfigPrintingRedactsSecrets: printing or logging a Config never shows
+// its secrets and still shows the other fields.
+func TestConfigPrintingRedactsSecrets(t *testing.T) {
+	t.Parallel()
+
+	parse := func(raw string) *url.URL {
+		t.Helper()
+
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", raw, err)
+		}
+
+		return u
+	}
+
+	secrets := []string{
+		"printed-google-client-secret-0123",
+		"printed-encryption-keys-0123456789",
+		"printed-metrics-password-0123456",
+	}
+	cfg := Config{
+		BaseURL:             parse("https://printed-base.example.com"),
+		Listen:              "127.0.0.1:18080",
+		DBPath:              "/var/lib/printed-db.sqlite",
+		GoogleClientID:      "printed-client-id",
+		GoogleClientSecret:  secrets[0],
+		EncryptionKeys:      secrets[1],
+		AllowedDomains:      []string{"printed-domain.example.org"},
+		LogLevel:            slog.LevelWarn,
+		MetricsPath:         "/printed-metrics",
+		MetricsListen:       "127.0.0.1:19090",
+		MetricsUser:         "printed-metrics-user",
+		MetricsPassword:     secrets[2],
+		RateLimitReads:      4242,
+		RateLimitWrites:     2424,
+		SiteURL:             parse("https://printed-site.example.com"),
+		OpenAIAppsChallenge: "printed-challenge",
+		Args:                []string{"printed-arg"},
+	}
+	visible := []string{
+		"https://printed-base.example.com", cfg.Listen, cfg.DBPath, cfg.GoogleClientID,
+		"printed-domain.example.org", "WARN", cfg.MetricsPath, cfg.MetricsListen, cfg.MetricsUser,
+		"4242", "2424", "https://printed-site.example.com", cfg.OpenAIAppsChallenge, "printed-arg",
+	}
+
+	var logs bytes.Buffer
+
+	slog.New(slog.NewJSONHandler(&logs, nil)).Info("config", slog.Any("cfg", cfg))
+
+	outputs := map[string]string{
+		"%v":   fmt.Sprintf("%v", cfg),
+		"%+v":  fmt.Sprintf("%+v", cfg),
+		"%#v":  fmt.Sprintf("%#v", cfg),
+		"&%+v": fmt.Sprintf("%+v", &cfg),
+		"&%#v": fmt.Sprintf("%#v", &cfg),
+		"slog": logs.String(),
+	}
+	for name, out := range outputs {
+		for _, secret := range secrets {
+			if strings.Contains(out, secret) {
+				t.Errorf("%s leaks %q: %s", name, secret, out)
+			}
+		}
+
+		for _, want := range visible {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s lacks %q: %s", name, want, out)
+			}
+		}
+	}
+
+	// A zero Config, nil URLs included, prints without a panic.
+	if out := fmt.Sprintf("%v", Config{}); strings.Contains(out, "PANIC") {
+		t.Errorf("zero Config prints %s", out)
 	}
 }
