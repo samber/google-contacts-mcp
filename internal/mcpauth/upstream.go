@@ -58,7 +58,7 @@ type FinishResult struct {
 	AppStep bool
 }
 
-// Upstream is the app's sign-in with Google, Trakt, Tesla...
+// Upstream is the app's sign-in with an identity provider such as Google.
 type Upstream interface {
 	// Start redirects the browser to the upstream provider, with p.ID as the
 	// state. Nothing it writes reaches the browser before the sign-in is

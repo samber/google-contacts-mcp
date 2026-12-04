@@ -9,7 +9,7 @@
 
 ## Package map
 
-- `cmd/google-contacts-mcp`: subcommands `serve`, `genkey`, `rekey`, `disconnect`, `version`, listed once in `allCommands` (unknown-command message; a test checks `config.Usage` names each); wiring in `serve.go` (`authConfig`, `newApp`). `version.go` (the same file in the sibling servers, `binaryName` and comments naming the upstream aside): `main.version` from `-ldflags`, else the build info (module version, then the VCS revision), else `dev`; `userAgent()` (`google-contacts-mcp/<version>`) goes on every Google call. Shutdown (`shutdown.go`, byte-identical in the sibling servers, `shutdownTimeout` 1 minute in total): the jobs stop taking new work at the signal, `subscriptions/listen` streams end at once and no new Google token refresh starts (both on `draining`: `tools.Deps.Draining`, `google.UpstreamConfig.Draining`), other requests run to their end; at the drain deadline (1 minute minus `shutdownReserve`, 5 s) the ones still running are canceled and their handlers awaited (`inFlight`); then the jobs and the running refreshes end (`waitRefreshes`) and the store closes, within the same minute. No refresh starts after the signal, so its 30 s bound ends every refresh before the drain deadline. `signalContext` restores the default signal handling at the first signal: a second one exits at once. A stop that cancels requests at that deadline makes `serve` exit non-zero, as a start or serve failure does. `TestConformanceGC` runs the shared suite against that wiring, Google faked.
+- `cmd/google-contacts-mcp`: subcommands `serve`, `genkey`, `rekey`, `disconnect`, `version`, listed once in `allCommands` (unknown-command message; a test checks `config.Usage` names each); wiring in `serve.go` (`authConfig`, `newApp`). `version.go`: `main.version` from `-ldflags`, else the build info (module version, then the VCS revision), else `dev`; `userAgent()` (`google-contacts-mcp/<version>`) goes on every Google call. Shutdown (`shutdown.go`, `shutdownTimeout` 1 minute in total): the jobs stop taking new work at the signal, `subscriptions/listen` streams end at once and no new Google token refresh starts (both on `draining`: `tools.Deps.Draining`, `google.UpstreamConfig.Draining`), other requests run to their end; at the drain deadline (1 minute minus `shutdownReserve`, 5 s) the ones still running are canceled and their handlers awaited (`inFlight`); then the jobs and the running refreshes end (`waitRefreshes`) and the store closes, within the same minute. No refresh starts after the signal, so its 30 s bound ends every refresh before the drain deadline. `signalContext` restores the default signal handling at the first signal: a second one exits at once. A stop that cancels requests at that deadline makes `serve` exit non-zero, as a start or serve failure does. `TestConformanceGC` runs the shared suite against that wiring, Google faked.
 - `internal/brand`: the site's `tokens.css`, `favicon.svg` and Schibsted Grotesk font (OFL), embedded for the authorization pages; `Branding(siteURL)` returns them. Tests keep the copies byte-identical to `site/`.
 - `internal/config`: flags plus env vars named after the flags, per-command required values. `Usage` lists the subcommands (`commandsUsage`), the flags and the env-only secrets.
 - `internal/contacts`: contact model, People API mapping, enrich/merge rules, typed errors.
@@ -20,8 +20,7 @@
   - `googletest/`: fake Google (authorization page, token endpoint, signed ID tokens, contact groups) for tests only.
 - `internal/jobs`: per-minute flush of batched `last_seen_at` (`TouchUser` only writes memory; `Store.Close` flushes too), hourly `mcpauth` expired-row cleanup, daily 180-day inactive-user purge (guarded against reconnects), `mcpauth` purge of clients unused 180 days or never used after 24 h.
 - `internal/limits`: per-user read/write token buckets, per-user write lock.
-- `internal/mcpauth`: shared OAuth authorization server package, canonical copy: metadata, CIMD, DCR, consent, upstream callback, token, revoke, bearer verifier, per-user client list and revoke for app dashboards (`UserClients`, `RevokeUserClient`). Reference: `internal/mcpauth/README.md`.
-  - Copied byte-identical (import prefix aside) into trakt-mcp and car-mcp. `SOURCE` records the tree hash; `TestTreeMatchesSource` fails on a local edit.
+- `internal/mcpauth`: OAuth authorization server package: metadata, CIMD, DCR, consent, upstream callback, token, revoke, bearer verifier, per-user client list and revoke for app dashboards (`UserClients`, `RevokeUserClient`). Reference: `internal/mcpauth/README.md`.
 - `internal/obs`: Prometheus metrics, per-call tool logging. `Metrics.Auth()` maps `mcpauth.Metrics`; every metric and label value is listed in `docs/self-hosting.md`.
 - `internal/store`: SQLite store, embedded migrations, users and encrypted Google tokens. `AuthStore` opens the `mcpauth` store on the same database.
   - `Open` runs the `mcpauth` migrations (recorded as `mcpauth/NNN_*.sql`) before the app's: `003_mcpauth_switch.sql` copies DCR clients into `auth_clients`, then drops the old OAuth tables.
@@ -44,7 +43,7 @@ make test             # go test -race -v ./...
 
 Run `make plugin-openai` whenever anything in `plugin/openai/` changes, or a tool name, title or description changes. Bump `version` in `plugin/openai/.agent-plugin/plugin.json` first: OpenAI rejects a changed package with an old version. Then upload `dist/google-contacts-openai-plugin.zip` in the OpenAI portal.
 
-Other `make` targets: `build` (compiles every package, then writes `dist/google-contacts-mcp` stamped with `git describe`; `VERSION=` overrides), `coverage` (writes `cover.out`, `cover.html`), `watch-test`, `tools`, `lint-fix`, `mcpauth-source`, `audit`, `outdated`, `weight`.
+Other `make` targets: `build` (compiles every package, then writes `dist/google-contacts-mcp` stamped with `git describe`; `VERSION=` overrides), `coverage` (writes `cover.out`, `cover.html`), `watch-test`, `tools`, `lint-fix`, `audit`, `outdated`, `weight`.
 
 ## CI and automation
 
@@ -55,36 +54,6 @@ Other `make` targets: `build` (compiles every package, then writes `dist/google-
 - `.github/workflows/release.yml`: manual dispatch with a `semver` input (owner only); runs `make test`, tags, creates a GitHub release. Publishes no binary and no Docker image.
 - `.github/workflows/dependabot-automerge.yaml`: auto-merge (squash) of Dependabot `github_actions` PRs only.
 - `.github/dependabot.yml`: monthly updates of GitHub Actions, Go modules and npm (`site/`). npm patch updates and TypeScript major updates are ignored (`astro check` refuses TypeScript 7; the site pins `^6.0.3`); `astro` and `@astrojs/*` move together in one PR.
-
-## Shared package rule
-
-- Edit `internal/mcpauth` only in this repository: a copy is replaced wholesale at each copy.
-- `SOURCE` holds `commit` and `tree`. Only `tree` is checked (`TestTreeMatchesSource`). In GC, `commit` is the base the edit sits on (informational, outside the hash); a copy gets GC's HEAD.
-- Hidden files (`.DS_Store`) are neither hashed nor copied.
-- Copy by hand, once per target. The commands run on GNU and BSD/macOS. Targets: trakt-mcp (`internal/mcpauth`, prefix `github.com/samber/trakt-mcp/internal/mcpauth`) and car-mcp (`tesla/internal/mcpauth`, prefix `github.com/samber/car-mcp/tesla/internal/mcpauth`).
-  1. In GC: edit `internal/mcpauth`, run `make mcpauth-source`, run the gates, commit the edit and `SOURCE` together.
-  2. In the target module root, replace the directory with GC's, hidden files excluded. Copy only a committed package: `git -C "$GC" status --porcelain -- internal/mcpauth` must print nothing, or `SOURCE` does not match the copied tree.
-     ```sh
-     GC=/path/to/google-contacts-mcp
-     DST=internal/mcpauth                                  # car-mcp: tesla/internal/mcpauth
-     if [ -n "$(git -C "$GC" status --porcelain -- internal/mcpauth)" ]; then
-       echo "GC internal/mcpauth has uncommitted changes: commit them first" >&2
-     else
-       rm -rf "$DST" && mkdir -p "$(dirname "$DST")" && cp -R "$GC/internal/mcpauth" "$DST"
-       find "$DST" -mindepth 1 -name '.*' -prune -exec rm -rf {} +
-     fi
-     ```
-  3. Rewrite the import prefix in every file of the copy:
-     ```sh
-     OLD=github.com/samber/google-contacts-mcp/internal/mcpauth \
-     NEW=github.com/samber/trakt-mcp/internal/mcpauth \
-     find "$DST" -type f -exec perl -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/g' {} +
-     ```
-  4. Set the `commit` line of the copy's `SOURCE` to GC's HEAD; keep the `tree` line:
-     ```sh
-     perl -pi -e "s/^commit .*/commit $(git -C "$GC" rev-parse HEAD)/" "$DST/SOURCE"
-     ```
-  5. Run `go mod tidy` if the package gained a dependency, then the target's gates. `TestTreeMatchesSource` passes only on an untouched copy: never edit the copy after step 4.
 
 ## Domain jargon
 
