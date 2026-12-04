@@ -49,7 +49,7 @@ Each instance is its own OAuth 2.1 authorization server toward MCP clients, buil
 
 - Google calls go to fixed Google endpoints set in code: the People API at `people.googleapis.com`, Google's OAuth endpoints and its ID token keys. No flag changes them.
 - Each People API and token request is bounded to 30 seconds, a fetch of Google's ID token keys to 10 seconds.
-- The Google HTTP clients follow redirects with Go's default policy (at most 10 hops).
+- The Google HTTP clients (People API, token, revocation and ID token keys) never follow redirects, so a hostile answer cannot move a bearer token or the client secret to another host.
 
 ## Rate limits
 
@@ -81,7 +81,7 @@ Each instance is its own OAuth 2.1 authorization server toward MCP clients, buil
 
 ## Website
 
-- The website is static and served apart from the Go server. Its production builds load Google Tag Manager (container `GTM-TQ9RT3C6`), PostHog (through a first-party proxy host, no session recording) and Ahrefs Web Analytics.
+- The website is static and served apart from the Go server. Its production builds load Google Tag Manager (container `GTM-TQ9RT3C6`), PostHog (through a first-party proxy host, no session recording) and Ahrefs Web Analytics. They start after the window load event, once the browser is idle; no analytics tag has a `noscript` fallback.
 - The site's own events carry a name and nothing else (`connector_url_copy`, `github_click`).
 - The Go server serves no page of its own and loads no third-party script; its authorization pages are drawn from the website's design files.
 
