@@ -50,9 +50,10 @@ func (e UpstreamStatusError) Error() string {
 }
 
 // UnreachableError reports a People API call that got no answer from Google:
-// a timeout, a refused or dropped connection, a DNS failure. Err is the
-// network-level cause only, never the request URL, which can hold a search
-// query.
+// a timeout, a refused or dropped connection, a DNS failure, or a token
+// refresh refused because the server is stopping. Err is the network-level
+// cause or google.ErrShuttingDown, never the request URL, which can hold a
+// search query.
 type UnreachableError struct {
 	Op  string
 	Err error

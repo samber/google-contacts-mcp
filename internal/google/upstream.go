@@ -137,7 +137,7 @@ type Upstream struct {
 	// flights counts refreshes still running, so the stop can wait for their
 	// saves before the store closes.
 	flights flightTracker
-	// draining closes when the stop starts: no token request starts after
+	// draining closes when the stop starts: no token refresh starts after
 	// that. Nil (nullable) never closes.
 	draining <-chan struct{}
 	// warmed holds the user ids whose search cache was warmed in this process.
@@ -200,8 +200,8 @@ func NewUpstream(cfg UpstreamConfig, st *store.Store, httpClient *http.Client) *
 }
 
 // flightTracker counts running refreshes. Unlike sync.WaitGroup, it allows a
-// flight to start while wait is blocked: a request still draining at shutdown
-// may start one.
+// flight to start from zero while wait is blocked: a request still draining at
+// shutdown may start one.
 type flightTracker struct {
 	mu     sync.Mutex
 	active int
@@ -402,7 +402,7 @@ func (u *Upstream) refreshOnce(ctx context.Context, userID, rejected string) (to
 		return stored, true, nil
 	}
 
-	// Once the stop has started, no token request starts: a refresh still
+	// Once the stop has started, no token refresh starts: a refresh still
 	// running then began before it and ends within refreshTimeout.
 	if u.isDraining() {
 		return nil, true, ErrShuttingDown
