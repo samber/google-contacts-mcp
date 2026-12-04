@@ -106,6 +106,10 @@ type Client struct {
 
 	// AuthMethod is the token endpoint auth method; empty reads as AuthMethodNone.
 	AuthMethod string
+	// AllowNone lets a private_key_jwt client authenticate without an assertion,
+	// as a public client (PKCE only): its document listed none too. A client
+	// that sends an assertion is still verified. Kept only with AuthMethodPrivateKeyJWT.
+	AllowNone bool
 	// SigningAlg is the only algorithm accepted for the client's assertions;
 	// set only with AuthMethodPrivateKeyJWT.
 	SigningAlg string
@@ -168,6 +172,19 @@ func (c *Client) GetTokenEndpointAuthMethod() string {
 // GetTokenEndpointAuthSigningAlgorithm implements fosite.OpenIDConnectClient.
 func (c *Client) GetTokenEndpointAuthSigningAlgorithm() string { return c.SigningAlg }
 
+// asPublic returns a copy of c that authenticates as a public client: no
+// method keys, no assertion alg. c is never modified.
+func (c *Client) asPublic() *Client {
+	public := *c
+	public.AuthMethod = AuthMethodNone
+	public.AllowNone = false
+	public.SigningAlg = ""
+	public.JWKS = nil
+	public.JWKSURI = ""
+
+	return &public
+}
+
 // SaveClient inserts or replaces a client. CIMD rows also record the fetch
 // time. The authentication fields are kept only for private_key_jwt clients.
 func (s *Store) SaveClient(ctx context.Context, c *Client) error {
@@ -175,7 +192,7 @@ func (s *Store) SaveClient(ctx context.Context, c *Client) error {
 		return err
 	}
 
-	method, alg, jwksURI, jwks, err := authColumns(c)
+	method, alg, jwksURI, jwks, allowNone, err := authColumns(c)
 	if err != nil {
 		return err
 	}
@@ -204,14 +221,15 @@ func (s *Store) SaveClient(ctx context.Context, c *Client) error {
 
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO auth_clients (id, source, name, redirect_uris, token_endpoint_auth_method,
-			signing_alg, jwks, jwks_uri, fetched_at, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			allow_none, signing_alg, jwks, jwks_uri, fetched_at, expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			source = excluded.source, name = excluded.name, redirect_uris = excluded.redirect_uris,
 			token_endpoint_auth_method = excluded.token_endpoint_auth_method,
+			allow_none = excluded.allow_none,
 			signing_alg = excluded.signing_alg, jwks = excluded.jwks, jwks_uri = excluded.jwks_uri,
 			fetched_at = excluded.fetched_at, expires_at = excluded.expires_at`,
-		c.ID, c.Source, c.Name, string(redirects), method, alg, jwks, jwksURI,
+		c.ID, c.Source, c.Name, string(redirects), method, allowNone, alg, jwks, jwksURI,
 		fetchedAt, nullUnix(c.ExpiresAt), now); err != nil {
 		return fmt.Errorf("mcpauth: save client: %w", err)
 	}
@@ -239,23 +257,27 @@ func checkClientRow(c *Client) error {
 
 // authColumns derives the authentication columns of a client; they are kept
 // only for private_key_jwt clients.
-func authColumns(c *Client) (method, alg, jwksURI string, jwks sql.NullString, err error) {
+func authColumns(c *Client) (method, alg, jwksURI string, jwks sql.NullString, allowNone int, err error) {
 	method = AuthMethodNone
 
 	if c.AuthMethod != AuthMethodPrivateKeyJWT {
-		return method, "", "", jwks, nil
+		return method, "", "", jwks, 0, nil
 	}
 
 	if c.JWKS != nil {
 		b, err := json.Marshal(c.JWKS)
 		if err != nil {
-			return "", "", "", jwks, fmt.Errorf("mcpauth: save client: encode jwks: %w", err)
+			return "", "", "", jwks, 0, fmt.Errorf("mcpauth: save client: encode jwks: %w", err)
 		}
 
 		jwks = sql.NullString{String: string(b), Valid: true}
 	}
 
-	return c.AuthMethod, c.SigningAlg, c.JWKSURI, jwks, nil
+	if c.AllowNone {
+		allowNone = 1
+	}
+
+	return c.AuthMethod, c.SigningAlg, c.JWKSURI, jwks, allowNone, nil
 }
 
 // ClientByID returns a stored client, or ErrNotFound.
@@ -273,9 +295,9 @@ func (s *Store) ClientByID(ctx context.Context, id string) (*Client, error) {
 	}
 
 	err = db.QueryRowContext(ctx, `
-		SELECT source, name, redirect_uris, token_endpoint_auth_method, signing_alg, jwks, jwks_uri, expires_at
+		SELECT source, name, redirect_uris, token_endpoint_auth_method, allow_none, signing_alg, jwks, jwks_uri, expires_at
 		FROM auth_clients WHERE id = ?`, id).
-		Scan(&c.Source, &c.Name, &redirects, &c.AuthMethod, &c.SigningAlg, &jwks, &c.JWKSURI, &expiresAt)
+		Scan(&c.Source, &c.Name, &redirects, &c.AuthMethod, &c.AllowNone, &c.SigningAlg, &jwks, &c.JWKSURI, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

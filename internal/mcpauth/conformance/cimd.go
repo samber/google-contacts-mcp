@@ -117,6 +117,17 @@ func (env *documentEnv) wantKeyClient(t *testing.T, id string, key *keyClient) {
 	wantAuthenticated(t, env.token(t, id, key))
 }
 
+// wantEitherClient asserts that id resolves as a client that may authenticate
+// either way: without an assertion (public, PKCE only) or with one signed by
+// key. An assertion signed by another key is still refused.
+func (env *documentEnv) wantEitherClient(t *testing.T, id string, key *keyClient) {
+	t.Helper()
+
+	wantAuthenticated(t, env.token(t, id, nil))
+	wantAuthenticated(t, env.token(t, id, key))
+	wantInvalidClient(t, env.token(t, id, &keyClient{id: id, key: newECKey(t), alg: jose.ES256}), "")
+}
+
 // wantRefusedDocument asserts that the document of id is refused: the
 // client cannot authenticate, and the refusal is counted under reason.
 func (env *documentEnv) wantRefusedDocument(t *testing.T, id, reason string) {
@@ -187,6 +198,7 @@ func caseCIMDNoneWithKeysAcceptedKeysDropped(t *testing.T, f Factory) {
 
 // caseCIMDAuthMethodFromSupportedList takes the singular method when the
 // list names it too; otherwise the list decides, none before private_key_jwt.
+// A singular private_key_jwt with none listed too is a client that may use either.
 func caseCIMDAuthMethodFromSupportedList(t *testing.T, f Factory) {
 	t.Helper()
 
@@ -197,11 +209,12 @@ func caseCIMDAuthMethodFromSupportedList(t *testing.T, f Factory) {
 		singular string
 		listed   []string
 		public   bool
+		either   bool
 	}{
 		{listed: []string{methodNone, methodPrivateKeyJW}, public: true},
 		{listed: []string{methodPrivateKeyJW, methodNone}, public: true},
 		{listed: []string{methodPrivateKeyJW}},
-		{singular: methodPrivateKeyJW, listed: []string{methodNone, methodPrivateKeyJW}},
+		{singular: methodPrivateKeyJW, listed: []string{methodNone, methodPrivateKeyJW}, either: true},
 		{singular: methodPrivateKeyJW, listed: []string{methodNone}, public: true},
 		{singular: methodNone, listed: []string{methodPrivateKeyJW}},
 	} {
@@ -212,9 +225,12 @@ func caseCIMDAuthMethodFromSupportedList(t *testing.T, f Factory) {
 
 		id := env.publish(t, "/method-"+strconv.Itoa(i)+".json", doc)
 
-		if tc.public {
+		switch {
+		case tc.public:
 			env.wantPublic(t, id, key)
-		} else {
+		case tc.either:
+			env.wantEitherClient(t, id, &keyClient{id: id, key: key, alg: jose.ES256})
+		default:
 			env.wantKeyClient(t, id, &keyClient{id: id, key: key, alg: jose.ES256})
 		}
 	}

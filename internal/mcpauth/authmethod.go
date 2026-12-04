@@ -97,6 +97,9 @@ type clientAuth struct {
 	// exactly one is set. A none client keeps neither.
 	jwksURI string
 	jwks    *jose.JSONWebKeySet
+	// allowNone is set when a private_key_jwt document also lists none: the
+	// client may then skip the assertion and authenticate as a public client.
+	allowNone bool
 }
 
 // resolveClientAuth validates the authentication part of doc. A none client
@@ -121,7 +124,12 @@ func resolveClientAuth(doc *ClientDocument, literalHost func(*url.URL) error) (c
 		return clientAuth{}, &documentError{class: docClassAuthMethod, err: errUnsupportedSigningAlg}
 	}
 
-	auth := clientAuth{method: AuthMethodPrivateKeyJWT, signingAlg: alg}
+	// A document that prefers private_key_jwt yet lists none declares it can do
+	// both. Some clients (ChatGPT) list both and send no assertion.
+	auth := clientAuth{
+		method: AuthMethodPrivateKeyJWT, signingAlg: alg,
+		allowNone: slices.Contains(doc.TokenEndpointAuthMethods, AuthMethodNone),
+	}
 
 	switch {
 	case doc.JWKSURI != "":

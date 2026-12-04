@@ -86,6 +86,7 @@ func (f *cimdFetcher) fetch(ctx context.Context, clientID string) (*Client, erro
 		RedirectURIs: doc.RedirectURIs,
 		ExpiresAt:    f.now().Add(cacheTTL(header.Get("Cache-Control"), maxDocumentCache)),
 		AuthMethod:   auth.method,
+		AllowNone:    auth.allowNone,
 		SigningAlg:   auth.signingAlg,
 		JWKS:         auth.jwks,
 		JWKSURI:      auth.jwksURI,
