@@ -1,7 +1,7 @@
 {
   "name": "google-contacts",
   "displayName": "Google Contacts",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Search, read, create, update and delete your Google Contacts, and manage contact groups, from Claude.",
   "author": {
     "name": "Samuel Berthe",
@@ -9,6 +9,10 @@
   },
   "homepage": "https://google-contacts-mcp.samber.dev",
   "repository": "https://github.com/samber/google-contacts-mcp",
+  "icon": "https://google-contacts-mcp.samber.dev/web-app-manifest-512x512.png",
+  "privacyPolicyUrl": "https://google-contacts-mcp.samber.dev/privacy",
+  "documentationUrl": "https://google-contacts-mcp.samber.dev",
+  "termsOfServiceUrl": "https://google-contacts-mcp.samber.dev/terms",
   "license": "MIT",
   "keywords": ["google-contacts", "contacts", "address-book", "people-api", "mcp"]
 }
