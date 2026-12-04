@@ -18,6 +18,7 @@ func TestAuthorizeShapeOffender(t *testing.T) {
 	}{
 		{"empty", url.Values{}, ""},
 		{"state at cap", url.Values{paramState: {strings.Repeat("a", maxStateBytes)}}, ""},
+		{"chatgpt state of 765 bytes", url.Values{paramState: {strings.Repeat("a", 765)}}, ""},
 		{"state over cap", url.Values{paramState: {strings.Repeat("a", maxStateBytes+1)}}, paramState},
 		{"scope at cap", url.Values{paramScope: {strings.Repeat("a", maxAuthorizeParamBytes)}}, ""},
 		{"scope over cap", url.Values{paramScope: {strings.Repeat("a", maxAuthorizeParamBytes+1)}}, paramScope},
