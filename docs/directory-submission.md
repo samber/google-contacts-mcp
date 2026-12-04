@@ -28,7 +28,7 @@ The Google OAuth client's authorized redirect URI is `https://mcp.google-contact
 | OpenAI domain verification                                                 | `--openai-apps-challenge`, served at `/.well-known/openai-apps-challenge`                                                      |
 | OpenAI plugin package                                                      | `plugin/openai/`, built by `make plugin-openai`, pinned by `TestOpenAIPluginPackage` and `TestOpenAIPluginIconMatchesSiteIcon` |
 
-Four of the twelve tools only read (`readOnlyHint: true`). The eight others write (`readOnlyHint: false`); two of them, `delete_contact` and `delete_contact_group`, are destructive (`destructiveHint: true`). Every tool acts on the caller's own Google Contacts only (`openWorldHint: false`).
+Four of the twelve tools only read (`readOnlyHint: true`). The eight others write (`readOnlyHint: false`); four of them are destructive (`destructiveHint: true`): `delete_contact` and `delete_contact_group` delete, `update_contact` replaces whole lists and clears fields, and `modify_contact_group_members` can remove members. Every tool acts on the caller's own Google Contacts only (`openWorldHint: false`).
 
 ## Blockers before either review can pass
 
