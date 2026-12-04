@@ -121,8 +121,15 @@ func (s *Server) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	query := r.URL.Query()
-	if !authorizeShapeOK(query) {
+	if offender := authorizeShapeOffender(query); offender != "" {
+		// Name, value count and longest length only: values can hold a
+		// redirect URI or a client state.
+		s.log.WarnContext(ctx, "mcpauth: authorization request refused as malformed",
+			slog.String("param", offender),
+			slog.Int("values", len(query[offender])),
+			slog.Int("max_len", longestValue(query[offender])))
 		s.renderError(w, r, pageMalformed)
+
 		return
 	}
 
@@ -724,8 +731,9 @@ func checkPKCE(form url.Values) error {
 // authorizeShapeOK refuses an authorization request whose parameters could
 // make the pending row large: a parameter repeated (resource up to
 // maxResourceValues times), or a value over its cap. It runs on the raw
-// query, before anything is stored.
-func authorizeShapeOK(q url.Values) bool {
+// query, before anything is stored. It returns the first offending parameter
+// name, or "" when the request fits.
+func authorizeShapeOffender(q url.Values) string {
 	for _, k := range authorizeParamNames {
 		vals := q[k]
 
@@ -739,11 +747,22 @@ func authorizeShapeOK(q url.Values) bool {
 		}
 
 		if len(vals) > maxValues || slices.ContainsFunc(vals, func(v string) bool { return len(v) > limit }) {
-			return false
+			return k
 		}
 	}
 
-	return true
+	return ""
+}
+
+// longestValue is the byte length of the longest of vals.
+func longestValue(vals []string) int {
+	longest := 0
+
+	for _, v := range vals {
+		longest = max(longest, len(v))
+	}
+
+	return longest
 }
 
 // pickAuthorizeParams keeps the parameters of authorizeParamNames.
