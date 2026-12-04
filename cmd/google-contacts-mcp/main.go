@@ -60,7 +60,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 
 // runVersion prints the build version.
 func runVersion(stdout io.Writer) int {
-	if _, err := fmt.Fprintln(stdout, buildVersion()); err != nil {
+	if _, err := fmt.Fprintln(stdout, appVersion()); err != nil {
 		return exitFailure
 	}
 

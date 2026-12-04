@@ -39,7 +39,7 @@ func TestRun_Version(t *testing.T) {
 		t.Fatalf("exit = %d, stderr = %q", code, errOut.String())
 	}
 
-	if got, want := out.String(), buildVersion()+"\n"; got != want || got == "\n" {
+	if got, want := out.String(), appVersion()+"\n"; got != want || got == "\n" {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
 }

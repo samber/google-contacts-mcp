@@ -3,41 +3,49 @@ package main
 import "runtime/debug"
 
 // version is set at build time with -ldflags "-X main.version=<v>" (make
-// build does). Empty falls back to the build info: see resolveVersion.
+// build does it); empty falls back to the build info: see resolveVersion.
 var version string
 
 const (
-	// binaryName names this program in the User-Agent sent to Google.
+	// binaryName names this program in the User-Agent of every call to
+	// Google.
 	binaryName = "google-contacts-mcp"
 	// develVersion is the main module version Go records for a build without
-	// a usable VCS version (go build -buildvcs=false, go run): it names no release.
+	// a usable VCS version (go build -buildvcs=false, go run): it names no
+	// release.
 	develVersion = "(devel)"
-	// settingVCSRevision and settingVCSModified are the build settings Go
-	// records from git: the commit hash, and "true" when the tree had changes.
-	settingVCSRevision = "vcs.revision"
-	settingVCSModified = "vcs.modified"
-	// shortRevisionLen keeps a commit hash unique in practice and short in logs.
-	shortRevisionLen = 12
-	// dirtySuffix marks a build from a tree with uncommitted changes.
+	// settingRevision and settingModified are the build settings Go records
+	// from the checkout: the commit hash, and whether files had changed.
+	settingRevision = "vcs.revision"
+	settingModified = "vcs.modified"
+	// modifiedTrue is settingModified's value for a checkout with uncommitted
+	// changes.
+	modifiedTrue = "true"
+	// shortRevisionLength keeps a commit hash unique in practice and short in
+	// logs, as Go pseudo-versions do.
+	shortRevisionLength = 12
+	// dirtySuffix marks a build from a checkout with uncommitted changes, as
+	// git describe --dirty does.
 	dirtySuffix = "-dirty"
-	// fallbackVersion names a build that carries no version information at all.
-	fallbackVersion = "dev"
+	// devVersion names a build that carries no version information at all.
+	devVersion = "dev"
 )
 
-// buildVersion returns this binary's version, printed by the version command
-// and sent to Google and to MCP clients.
-func buildVersion() string {
+// appVersion returns this binary's version: the version command prints it,
+// the MCP server advertises it and the User-Agent carries it.
+func appVersion() string {
 	return resolveVersion(version, debug.ReadBuildInfo)
 }
 
-// userAgent identifies this binary and its version to Google, never a user.
+// userAgent identifies this program and build to Google, never a
+// user.
 func userAgent() string {
-	return binaryName + "/" + buildVersion()
+	return binaryName + "/" + appVersion()
 }
 
-// resolveVersion returns stamped when set; otherwise the main module version
-// unless it is (devel); otherwise the VCS revision, cut to shortRevisionLen
-// and suffixed with dirtySuffix for a modified tree; otherwise fallbackVersion.
+// resolveVersion returns stamped when set; else the main module version
+// unless it is (devel); else the commit hash, cut to shortRevisionLength,
+// with dirtySuffix for a modified checkout; else devVersion.
 func resolveVersion(stamped string, readBuildInfo func() (*debug.BuildInfo, bool)) string {
 	if stamped != "" {
 		return stamped
@@ -45,32 +53,33 @@ func resolveVersion(stamped string, readBuildInfo func() (*debug.BuildInfo, bool
 
 	info, ok := readBuildInfo()
 	if !ok || info == nil {
-		return fallbackVersion
+		return devVersion
 	}
 
 	if v := info.Main.Version; v != "" && v != develVersion {
 		return v
 	}
 
-	var revision string
-
-	modified := false
+	var (
+		revision string
+		modified bool
+	)
 
 	for _, s := range info.Settings {
 		switch s.Key {
-		case settingVCSRevision:
+		case settingRevision:
 			revision = s.Value
-		case settingVCSModified:
-			modified = s.Value == "true"
+		case settingModified:
+			modified = s.Value == modifiedTrue
 		}
 	}
 
 	if revision == "" {
-		return fallbackVersion
+		return devVersion
 	}
 
-	if len(revision) > shortRevisionLen {
-		revision = revision[:shortRevisionLen]
+	if len(revision) > shortRevisionLength {
+		revision = revision[:shortRevisionLength]
 	}
 
 	if modified {

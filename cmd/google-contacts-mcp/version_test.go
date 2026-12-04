@@ -7,48 +7,60 @@ import (
 	"github.com/samber/google-contacts-mcp/internal/config"
 )
 
-// testRevision is a full 40-character commit hash.
+// testRevision is a full 40-character commit hash, as go build records it.
 const testRevision = "0123456789abcdef0123456789abcdef01234567"
 
+// buildInfo returns a build info reader answering main as the main module
+// version and settings (key, value pairs) as the build settings.
+func buildInfo(main string, settings ...string) func() (*debug.BuildInfo, bool) {
+	info := &debug.BuildInfo{Main: debug.Module{Version: main}}
+	for i := 0; i+1 < len(settings); i += 2 {
+		info.Settings = append(info.Settings, debug.BuildSetting{Key: settings[i], Value: settings[i+1]})
+	}
+
+	return func() (*debug.BuildInfo, bool) { return info, true }
+}
+
+// TestResolveVersion_FallbackOrder pins the fallback order: the stamped
+// version, then the main module version unless it is (devel), then the
+// shortened VCS revision with -dirty for a modified checkout, then dev.
 func TestResolveVersion_FallbackOrder(t *testing.T) {
 	t.Parallel()
 
-	vcs := func(modified string) []debug.BuildSetting {
-		return []debug.BuildSetting{{Key: "vcs.revision", Value: testRevision}, {Key: "vcs.modified", Value: modified}}
-	}
+	noInfo := func() (*debug.BuildInfo, bool) { return nil, false }
 
 	cases := []struct {
 		name    string
 		stamped string
-		info    *debug.BuildInfo
-		ok      bool
+		read    func() (*debug.BuildInfo, bool)
 		want    string
 	}{
-		{name: "ldflag wins", stamped: "v1.2.3", info: &debug.BuildInfo{Main: debug.Module{Version: "v9.9.9"}}, ok: true, want: "v1.2.3"},
-		{name: "module version", info: &debug.BuildInfo{Main: debug.Module{Version: "v1.4.0"}, Settings: vcs("false")}, ok: true, want: "v1.4.0"},
-		{name: "devel uses the revision", info: &debug.BuildInfo{Main: debug.Module{Version: develVersion}, Settings: vcs("false")}, ok: true, want: "0123456789ab"},
-		{name: "empty module version uses the revision", info: &debug.BuildInfo{Settings: vcs("false")}, ok: true, want: "0123456789ab"},
-		{name: "modified tree", info: &debug.BuildInfo{Main: debug.Module{Version: develVersion}, Settings: vcs("true")}, ok: true, want: "0123456789ab-dirty"},
-		{name: "short revision kept whole", info: &debug.BuildInfo{Main: debug.Module{Version: develVersion}, Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: "abc123"}}}, ok: true, want: "abc123"},
-		{name: "devel without vcs", info: &debug.BuildInfo{Main: debug.Module{Version: develVersion}}, ok: true, want: "dev"},
-		{name: "no build info", ok: false, want: "dev"},
+		{"stamped wins", "v1.2.3-4-gabcdef1", buildInfo("v9.9.9", "vcs.revision", testRevision), "v1.2.3-4-gabcdef1"},
+		{"module version", "", buildInfo("v1.4.0", "vcs.revision", testRevision, "vcs.modified", "true"), "v1.4.0"},
+		{"revision when devel", "", buildInfo("(devel)", "vcs.revision", testRevision, "vcs.modified", "false"), "0123456789ab"},
+		{"dirty revision", "", buildInfo("(devel)", "vcs.revision", testRevision, "vcs.modified", "true"), "0123456789ab-dirty"},
+		{"revision when no module version", "", buildInfo("", "vcs.revision", testRevision), "0123456789ab"},
+		{"short revision kept whole", "", buildInfo("(devel)", "vcs.revision", "abc123"), "abc123"},
+		{"devel without revision", "", buildInfo("(devel)", "vcs.modified", "true"), "dev"},
+		{"no build info", "", noInfo, "dev"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := resolveVersion(tc.stamped, func() (*debug.BuildInfo, bool) { return tc.info, tc.ok })
-			if got != tc.want {
+			if got := resolveVersion(tc.stamped, tc.read); got != tc.want {
 				t.Errorf("resolveVersion = %q, want %q", got, tc.want)
 			}
 		})
 	}
 }
 
+// TestUserAgent_NamesBinaryAndVersion pins the User-Agent format sent to
+// Google.
 func TestUserAgent_NamesBinaryAndVersion(t *testing.T) {
 	t.Parallel()
 
-	if got, want := userAgent(), "google-contacts-mcp/"+buildVersion(); got != want {
+	if got, want := userAgent(), "google-contacts-mcp/"+appVersion(); got != want {
 		t.Errorf("userAgent() = %q, want %q", got, want)
 	}
 }
