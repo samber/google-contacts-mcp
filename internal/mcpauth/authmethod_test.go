@@ -90,6 +90,58 @@ func TestResolveClientAuth_NoneWithKeysAcceptedKeysDropped(t *testing.T) {
 	}
 }
 
+func TestResolveClientAuth_AllowNone(t *testing.T) {
+	t.Parallel()
+
+	both := []string{AuthMethodNone, AuthMethodPrivateKeyJWT}
+	keys := mustKeySetJSON(t, ecJWK(t))
+
+	tests := []struct {
+		name       string
+		doc        ClientDocument
+		wantMethod string
+		wantNone   bool
+	}{
+		{
+			name:       "singular private_key_jwt, none listed",
+			doc:        ClientDocument{TokenEndpointAuthMethod: AuthMethodPrivateKeyJWT, TokenEndpointAuthMethods: both, JWKS: keys},
+			wantMethod: AuthMethodPrivateKeyJWT, wantNone: true,
+		},
+		{
+			name:       "singular private_key_jwt, no list",
+			doc:        ClientDocument{TokenEndpointAuthMethod: AuthMethodPrivateKeyJWT, JWKS: keys},
+			wantMethod: AuthMethodPrivateKeyJWT,
+		},
+		{
+			name: "singular private_key_jwt, list without none",
+			doc: ClientDocument{
+				TokenEndpointAuthMethod: AuthMethodPrivateKeyJWT, TokenEndpointAuthMethods: []string{AuthMethodPrivateKeyJWT}, JWKS: keys,
+			},
+			wantMethod: AuthMethodPrivateKeyJWT,
+		},
+		{
+			name:       "list of both without singular stays public",
+			doc:        ClientDocument{TokenEndpointAuthMethods: both, JWKS: keys},
+			wantMethod: AuthMethodNone,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			auth, err := resolveClientAuth(&tt.doc, strictLiteralHost)
+			if err != nil {
+				t.Fatalf("resolveClientAuth: %v", err)
+			}
+
+			if auth.method != tt.wantMethod || auth.allowNone != tt.wantNone {
+				t.Fatalf("auth = method %q allowNone %v, want %q %v", auth.method, auth.allowNone, tt.wantMethod, tt.wantNone)
+			}
+		})
+	}
+}
+
 func TestResolveClientAuth_SigningAlgOptional(t *testing.T) {
 	t.Parallel()
 

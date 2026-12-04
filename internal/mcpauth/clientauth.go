@@ -384,7 +384,18 @@ func (s *Server) authClient(ctx context.Context, id string, hasAssertion bool) (
 		return nil, s.refuseAuth(clientAuthInvalid, hintClientConfig)
 	}
 
+	return s.matchRequestShape(checked, hasAssertion)
+}
+
+// matchRequestShape refuses a request whose shape does not match the client's
+// method: no assertion from a private_key_jwt client, an assertion from a
+// public one. A private_key_jwt client that also allows none, and sends no
+// assertion, is returned as a public client, bound by PKCE like any other:
+// fosite then sees no keys to verify.
+func (s *Server) matchRequestShape(checked *Client, hasAssertion bool) (*Client, error) {
 	switch method := checked.GetTokenEndpointAuthMethod(); {
+	case method == AuthMethodPrivateKeyJWT && !hasAssertion && checked.AllowNone:
+		return checked.asPublic(), nil
 	case method == AuthMethodPrivateKeyJWT && !hasAssertion:
 		return nil, s.refuseAuth(clientAuthDowngrade, hintAssertionRequired)
 	case method == AuthMethodNone && hasAssertion:
