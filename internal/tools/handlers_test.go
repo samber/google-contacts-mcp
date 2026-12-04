@@ -1239,8 +1239,8 @@ func TestToolAnnotations(t *testing.T) {
 
 	reads := []string{toolSearchContacts, "list_contacts", "get_contact", "list_contact_groups"}
 	writes := []string{
-		"create_contact", "update_contact", "upsert_contact_by_email",
-		toolCreateContactGroup, toolRenameContactGroup, "modify_contact_group_members",
+		"create_contact", "upsert_contact_by_email",
+		toolCreateContactGroup, toolRenameContactGroup,
 	}
 
 	got := map[string]*mcp.Tool{}
@@ -1311,9 +1311,15 @@ func checkWriteAnnotations(t *testing.T, got map[string]*mcp.Tool, names []strin
 	}
 }
 
-// checkDeleteAnnotations requires the destructive hint on delete_contact.
-// destructiveTools are the tools clients must confirm before running.
-var destructiveTools = []string{"delete_contact", toolDeleteContactGroup}
+// destructiveTools are the tools clients must confirm before running: the
+// deletions, plus the two that overwrite or remove existing data
+// (update_contact replaces whole lists and clears fields,
+// modify_contact_group_members can remove members).
+var destructiveTools = []string{
+	"delete_contact", toolDeleteContactGroup, "update_contact", "modify_contact_group_members",
+}
+
+// checkDeleteAnnotations requires the destructive hint on every destructive tool.
 
 func checkDeleteAnnotations(t *testing.T, got map[string]*mcp.Tool) {
 	t.Helper()

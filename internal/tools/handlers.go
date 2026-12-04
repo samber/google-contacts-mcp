@@ -277,7 +277,7 @@ func registerTools(srv *mcp.Server, deps Deps) {
 		Description: "Change fields of one contact by resource_name (from search_contacts); fields you omit stay " +
 			"unchanged. A list you send replaces the whole list: to add one phone, get_contact first and send all " +
 			"phones, or use upsert_contact_by_email. An empty value clears the field." + writeWarning,
-		Annotations: writes("Update contact", false),
+		Annotations: writes("Update contact", true),
 	}, handle(deps, true, updateContact))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:  "upsert_contact_by_email",
@@ -329,7 +329,7 @@ func registerTools(srv *mcp.Server, deps Deps) {
 		Title: "Modify contact group members",
 		Description: "Add contacts to and remove contacts from a group (label). Name contacts by resource_name " +
 			"(from search_contacts), not by person name." + writeWarning,
-		Annotations: writes("Modify contact group members", false),
+		Annotations: writes("Modify contact group members", true),
 	}, handle(deps, true, modifyMembers))
 }
 
