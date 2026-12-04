@@ -166,7 +166,8 @@ func (c Config) logAttrs() []slog.Attr {
 		slog.Int("rate_limit_writes", c.RateLimitWrites),
 		slog.String("site_url", printedURL(c.SiteURL)),
 		slog.String("openai_apps_challenge", c.OpenAIAppsChallenge),
-		slog.Any("args", c.Args),
+		// A count only: an argument can be a user's e-mail address.
+		slog.Int("args", len(c.Args)),
 	}
 }
 

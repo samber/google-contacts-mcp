@@ -704,34 +704,37 @@ func TestConfigPrintingRedactsSecrets(t *testing.T) {
 		return u
 	}
 
-	secrets := []string{
+	// hidden are the secrets and the positional argument, which can be a
+	// user's e-mail address (disconnect).
+	hidden := []string{
 		"printed-google-client-secret-0123",
 		"printed-encryption-keys-0123456789",
 		"printed-metrics-password-0123456",
+		"printed-user@example.com",
 	}
 	cfg := Config{
 		BaseURL:             parse("https://printed-base.example.com"),
 		Listen:              "127.0.0.1:18080",
 		DBPath:              "/var/lib/printed-db.sqlite",
 		GoogleClientID:      "printed-client-id",
-		GoogleClientSecret:  secrets[0],
-		EncryptionKeys:      secrets[1],
+		GoogleClientSecret:  hidden[0],
+		EncryptionKeys:      hidden[1],
 		AllowedDomains:      []string{"printed-domain.example.org"},
 		LogLevel:            slog.LevelWarn,
 		MetricsPath:         "/printed-metrics",
 		MetricsListen:       "127.0.0.1:19090",
 		MetricsUser:         "printed-metrics-user",
-		MetricsPassword:     secrets[2],
+		MetricsPassword:     hidden[2],
 		RateLimitReads:      4242,
 		RateLimitWrites:     2424,
 		SiteURL:             parse("https://printed-site.example.com"),
 		OpenAIAppsChallenge: "printed-challenge",
-		Args:                []string{"printed-arg"},
+		Args:                []string{hidden[3]},
 	}
 	visible := []string{
 		"https://printed-base.example.com", cfg.Listen, cfg.DBPath, cfg.GoogleClientID,
 		"printed-domain.example.org", "WARN", cfg.MetricsPath, cfg.MetricsListen, cfg.MetricsUser,
-		"4242", "2424", "https://printed-site.example.com", cfg.OpenAIAppsChallenge, "printed-arg",
+		"4242", "2424", "https://printed-site.example.com", cfg.OpenAIAppsChallenge,
 	}
 
 	var logs bytes.Buffer
@@ -747,7 +750,7 @@ func TestConfigPrintingRedactsSecrets(t *testing.T) {
 		"slog": logs.String(),
 	}
 	for name, out := range outputs {
-		for _, secret := range secrets {
+		for _, secret := range hidden {
 			if strings.Contains(out, secret) {
 				t.Errorf("%s leaks %q: %s", name, secret, out)
 			}
@@ -758,6 +761,11 @@ func TestConfigPrintingRedactsSecrets(t *testing.T) {
 				t.Errorf("%s lacks %q: %s", name, want, out)
 			}
 		}
+	}
+
+	// The positional arguments print as a count.
+	if out := fmt.Sprintf("%v", cfg); !strings.Contains(out, "args=1") {
+		t.Errorf("%%v lacks the argument count args=1: %s", out)
 	}
 
 	// A zero Config, nil URLs included, prints without a panic.
