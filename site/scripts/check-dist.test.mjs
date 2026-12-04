@@ -15,13 +15,13 @@ const GO_TOOLS_DIR = fileURLToPath(new URL('../../internal/tools/', import.meta.
 
 assert.ok(existsSync(DIST), 'dist/ is missing: run `npm run build` before these tests');
 
-/** Runs the gate on a copy of dist/ whose index.html is rewritten by `mutate`. */
-function runGate({ mutate, goToolsDir = GO_TOOLS_DIR } = {}) {
+/** Runs the gate on a copy of dist/ whose `page` (index.html by default) is rewritten by `mutate`. */
+function runGate({ mutate, page = 'index.html', goToolsDir = GO_TOOLS_DIR } = {}) {
   const copy = mkdtempSync(join(tmpdir(), 'dist-gate-'));
   try {
     cpSync(DIST, copy, { recursive: true });
     if (mutate) {
-      const file = join(copy, 'index.html');
+      const file = join(copy, page);
       writeFileSync(file, mutate(readFileSync(file, 'utf8')));
     }
     return spawnSync(process.execPath, [SCRIPT], {
@@ -62,6 +62,16 @@ test('the gate fails when the Go tools directory is missing instead of skipping 
   const result = runGate({ goToolsDir: join(tmpdir(), 'no-such-dir-for-gate-test') });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /internal\/tools/);
+});
+
+test('the gate rejects a privacy page whose body lacks the not-affiliated sentence, though its footer has it', () => {
+  const result = runGate({
+    page: 'privacy.html',
+    mutate: (html) =>
+      html.replace(/<main[\s\S]*<\/main>/, (main) => main.replaceAll('not affiliated with or endorsed by Google', '')),
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /privacy\.html: missing the statement "not affiliated with or endorsed by Google"/);
 });
 
 test('the gate rejects a title longer than 60 characters', () => {
