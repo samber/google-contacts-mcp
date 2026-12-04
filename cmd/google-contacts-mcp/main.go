@@ -9,9 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 
 	"github.com/samber/google-contacts-mcp/internal/config"
 	"github.com/samber/google-contacts-mcp/internal/crypto"
@@ -108,7 +106,7 @@ func runConfigured(cmd string, args []string, getenv func(string) string, stdout
 	case config.CmdDisconnect:
 		err = runDisconnect(context.Background(), cfg, stdout)
 	default:
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := signalContext(context.Background())
 		err = runServe(ctx, cfg, stdout)
 
 		stop()

@@ -746,6 +746,121 @@ func TestCanceledCallerDoesNotAbortSharedRefresh(t *testing.T) {
 	}
 }
 
+const (
+	// drainHeld is how long a test watches Wait stay blocked on a refresh in
+	// flight: long enough for a Wait that ignored the flight to return.
+	drainHeld = 100 * time.Millisecond
+	// drainBound bounds each wait of the draining tests, so a hang fails
+	// the test instead of reaching go test's own timeout.
+	drainBound = 10 * time.Second
+)
+
+// TestDrainingRefusesNewRefresh: once the stop started, a call whose token
+// needs a refresh fails at once as Google unreachable (retry later), and no
+// token request reaches Google. The stored grant stays for the next process.
+func TestDrainingRefusesNewRefresh(t *testing.T) {
+	t.Parallel()
+
+	draining := make(chan struct{})
+	close(draining)
+
+	env := newDrainingTestEnv(t, draining)
+	env.expireToken(t)
+
+	_, err := env.people(t).Get(context.Background(), "people/c1")
+
+	var ue contacts.UnreachableError
+	if !errors.As(err, &ue) || !errors.Is(err, ErrShuttingDown) {
+		t.Errorf("Get err = %v, want contacts.UnreachableError wrapping ErrShuttingDown", err)
+	}
+
+	if n := env.fake.tokenHits.Load(); n != 0 {
+		t.Errorf("token requests = %d, want 0", n)
+	}
+
+	if n := env.fake.count(routeGet); n != 0 {
+		t.Errorf("People requests = %d, want 0", n)
+	}
+
+	tok, err := env.st.GoogleToken(context.Background(), env.userID)
+	if err != nil || tok.RefreshToken != testRefreshToken {
+		t.Errorf("stored token = %+v, %v; want the grant kept", tok, err)
+	}
+}
+
+// TestDrainingSavesRefreshInFlight: a refresh already running when the stop
+// starts runs to its end and saves its token; Wait returns only after that
+// save, so the store, closed after Wait, never closes under it.
+func TestDrainingSavesRefreshInFlight(t *testing.T) {
+	t.Parallel()
+
+	draining := make(chan struct{})
+	env := newDrainingTestEnv(t, draining)
+	env.expireToken(t)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	releaseToken := sync.OnceFunc(func() { close(release) })
+	// Registered after the fake Google's cleanup, so it runs first: a failed
+	// test never leaves the token request holding the fake's Close.
+	t.Cleanup(releaseToken)
+
+	var once sync.Once
+
+	env.fake.onToken = func() {
+		once.Do(func() { close(entered) })
+		<-release
+	}
+
+	p := env.people(t)
+	called := make(chan error, 1)
+
+	go func() {
+		_, err := p.Get(context.Background(), "people/c1")
+		called <- err
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(drainBound):
+		t.Fatal("the refresh never reached Google")
+	}
+
+	close(draining)
+
+	waitCtx, cancel := context.WithTimeout(context.Background(), drainBound)
+	defer cancel()
+
+	waited := make(chan error, 1)
+
+	go func() { waited <- env.up.Wait(waitCtx) }()
+
+	select {
+	case err := <-waited:
+		t.Fatalf("Wait = %v while the refresh was still running", err)
+	case <-time.After(drainHeld):
+	}
+
+	releaseToken()
+
+	if err := <-waited; err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+
+	tok, err := env.st.GoogleToken(context.Background(), env.userID)
+	if err != nil || tok.AccessToken != testAccessTokenNew {
+		t.Errorf("stored token = %+v, %v; want the refreshed access token saved before Wait returned", tok, err)
+	}
+
+	if err := <-called; err != nil {
+		t.Errorf("the call whose refresh was in flight: %v", err)
+	}
+
+	if n := env.fake.tokenHits.Load(); n != 1 {
+		t.Errorf("token requests = %d, want 1", n)
+	}
+}
+
 // TestConfigPrintingRedactsSecret: printing or logging the config, or the
 // Upstream built from it, never shows the client secret and still shows the
 // other fields.

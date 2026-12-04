@@ -58,9 +58,9 @@ const (
 )
 
 // runServe runs the HTTP server until ctx is done, then stops within
-// shutdownTimeout: the background jobs stop taking new work, requests drain
-// (serveUntilDone), the jobs end and the store closes last. Logs go to
-// stdout as JSON.
+// shutdownTimeout: the background jobs stop taking new work, no new Google
+// token refresh starts, requests drain (serveUntilDone), the jobs and token
+// refreshes end and the store closes last. Logs go to stdout as JSON.
 func runServe(ctx context.Context, cfg config.Config, stdout io.Writer) (err error) {
 	log := slog.New(slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	slog.SetDefault(log)
@@ -92,8 +92,8 @@ func runServe(ctx context.Context, cfg config.Config, stdout io.Writer) (err err
 
 	authStore := st.AuthStore(time.Now)
 
-	// draining closes when the stop starts: long-lived MCP streams end then,
-	// while tool calls run on.
+	// draining closes when the stop starts: long-lived MCP streams end then
+	// and no new Google token refresh starts, while tool calls run on.
 	draining, endStreams := newDraining()
 	defer endStreams()
 
@@ -131,7 +131,8 @@ func runServe(ctx context.Context, cfg config.Config, stdout io.Writer) (err err
 		return err
 	}
 
-	// The jobs stop taking new work at the signal, or at a serve failure.
+	// The jobs stop taking new work at the signal; after a serve failure,
+	// once the drain is over.
 	bgCtx, stopBackground := context.WithCancel(ctx)
 	defer stopBackground()
 
@@ -150,6 +151,10 @@ func runServe(ctx context.Context, cfg config.Config, stdout io.Writer) (err err
 	if !waitUntil(&bg, deadline) {
 		log.ErrorContext(ctx, "shutdown: background jobs still running at the deadline")
 	}
+
+	// A refresh still running began before the stop and saves its token
+	// before the deferred st.Close.
+	waitRefreshes(ctx, log, a.google, deadline)
 
 	return runErr
 }
@@ -198,8 +203,9 @@ type appDeps struct {
 	// metricsHandler serves Prometheus on the main listener; nil (nullable)
 	// when metrics are off.
 	metricsHandler http.Handler
-	// draining closes when the stop starts and ends the MCP endpoint's
-	// long-lived streams; nil (nullable) never ends them.
+	// draining closes when the stop starts: it ends the MCP endpoint's
+	// long-lived streams and refuses new Google token refreshes; nil
+	// (nullable) never does either.
 	draining <-chan struct{}
 }
 
@@ -219,6 +225,7 @@ func newApp(d appDeps) (*app, error) {
 	// that tool-call log lines report.
 	gcfg.OnPeopleCall = d.metrics.GoogleHook()
 	gcfg.Logger = d.log
+	gcfg.Draining = d.draining
 	up := google.NewUpstream(gcfg, d.st, nil)
 
 	signIn := googleauth.New(d.cfg, d.st, up, d.idTokens, d.log)

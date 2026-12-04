@@ -37,7 +37,9 @@ const (
 	// expired refresh token (RFC 6749 §5.2).
 	oauthErrInvalidGrant = "invalid_grant"
 	// refreshTimeout bounds one token refresh; it runs detached from the
-	// caller's context because concurrent requests share its result.
+	// caller's context because concurrent requests share its result. It is
+	// well under the server's drain, so a refresh started before the stop
+	// ends inside it.
 	refreshTimeout = 30 * time.Second
 	// defaultHTTPTimeout bounds any Google call when the caller gives no client.
 	defaultHTTPTimeout = 30 * time.Second
@@ -65,6 +67,10 @@ const (
 	redacted = "[redacted]"
 )
 
+// ErrShuttingDown refuses a token refresh asked once the server's stop has
+// started. The tools word it as Google unreachable: retry later.
+var ErrShuttingDown = errors.New("server shutting down: no new token refresh")
+
 // Scopes are the Google scopes requested at consent: identity to map the user
 // to a store row, plus full contacts access.
 var Scopes = []string{"openid", "email", ScopeContacts}
@@ -83,6 +89,9 @@ type UpstreamConfig struct {
 	UserAgent string
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
+	// Draining closes when the server's stop starts: no token refresh
+	// starts after that. Nil (nullable) never refuses one.
+	Draining <-chan struct{}
 }
 
 // String implements fmt.Stringer without the client secret, so %v and %+v
@@ -125,6 +134,12 @@ type Upstream struct {
 
 	// refreshes allows one in-flight refresh per user id.
 	refreshes singleflight.Group
+	// flights counts refreshes still running, so the stop can wait for their
+	// saves before the store closes.
+	flights flightTracker
+	// draining closes when the stop starts: no token request starts after
+	// that. Nil (nullable) never closes.
+	draining <-chan struct{}
 	// warmed holds the user ids whose search cache was warmed in this process.
 	warmed sync.Map
 }
@@ -180,6 +195,75 @@ func NewUpstream(cfg UpstreamConfig, st *store.Store, httpClient *http.Client) *
 		http:      httpClient,
 		onCall:    cfg.OnPeopleCall,
 		log:       cfg.Logger,
+		draining:  cfg.Draining,
+	}
+}
+
+// flightTracker counts running refreshes. Unlike sync.WaitGroup, it allows a
+// flight to start while wait is blocked: a request still draining at shutdown
+// may start one.
+type flightTracker struct {
+	mu     sync.Mutex
+	active int
+	// idle is closed when active drops to zero; nil while nobody waits.
+	idle chan struct{}
+}
+
+func (f *flightTracker) start() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.active++
+}
+
+func (f *flightTracker) done() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.active--
+	if f.active == 0 && f.idle != nil {
+		close(f.idle)
+		f.idle = nil
+	}
+}
+
+func (f *flightTracker) wait(ctx context.Context) error {
+	for {
+		f.mu.Lock()
+		if f.active == 0 {
+			f.mu.Unlock()
+			return nil
+		}
+
+		if f.idle == nil {
+			f.idle = make(chan struct{})
+		}
+
+		idle := f.idle
+		f.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-idle:
+		}
+	}
+}
+
+// Wait blocks until every running token refresh has finished, or until ctx
+// is done. Call it once the servers stopped and before closing the store, so
+// no refresh saves into a closed store.
+func (u *Upstream) Wait(ctx context.Context) error {
+	return u.flights.wait(ctx)
+}
+
+// isDraining reports whether the server's stop has started.
+func (u *Upstream) isDraining() bool {
+	select {
+	case <-u.draining:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -318,6 +402,12 @@ func (u *Upstream) refreshOnce(ctx context.Context, userID, rejected string) (to
 		return stored, true, nil
 	}
 
+	// Once the stop has started, no token request starts: a refresh still
+	// running then began before it and ends within refreshTimeout.
+	if u.isDraining() {
+		return nil, true, ErrShuttingDown
+	}
+
 	fresh, err := u.oauth.TokenSource(u.oauthContext(ctx), &oauth2.Token{RefreshToken: stored.RefreshToken}).Token()
 	if err != nil {
 		var re *oauth2.RetrieveError
@@ -419,6 +509,11 @@ func (s *userTokenSource) forceRefresh(rejected string) (*oauth2.Token, error) {
 // in this process share one call to Google.
 func (s *userTokenSource) shared(rejected string) (*oauth2.Token, error) {
 	v, err, _ := s.up.refreshes.Do(s.userID, func() (any, error) {
+		// Counted before refreshOnce checks draining, so Wait, which runs
+		// after draining closed, sees every flight that may call Google.
+		s.up.flights.start()
+		defer s.up.flights.done()
+
 		return s.up.refresh(s.ctx, s.userID, rejected)
 	})
 	if err != nil {

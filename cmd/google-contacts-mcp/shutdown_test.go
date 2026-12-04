@@ -1,12 +1,19 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,6 +34,19 @@ const (
 	testSettle = 100 * time.Millisecond
 	// slowBody is what the slow handler answers once its work is done.
 	slowBody = "done"
+	// envSignalHelper makes the test binary run runSignalHelper, a process
+	// in its stop, instead of the tests.
+	envSignalHelper = "SHUTDOWN_TEST_SIGNAL_HELPER"
+	// signalHelperStop is how long the helper's stop holds the process: far
+	// longer than the test waits for it to end.
+	signalHelperStop = time.Minute
+	// signalRetry spaces the later signals: the default handling comes back
+	// just after the first signal, not at the same instant.
+	signalRetry = 50 * time.Millisecond
+	// helperReady and helperStopping are the helper's output lines: signals
+	// are handled, then the first one started the stop.
+	helperReady    = "ready"
+	helperStopping = "stopping"
 )
 
 // shutdownServer is one server run by serveUntilDone under a short bound.
@@ -256,5 +276,159 @@ func TestWaitUntil(t *testing.T) {
 
 	if elapsed := time.Since(start); elapsed < testSlowRequest || elapsed > serveWait {
 		t.Errorf("waitUntil returned after %v, want about %v", elapsed, testSlowRequest)
+	}
+}
+
+// fakeWaiter records the deadline it was given and answers with err.
+type fakeWaiter struct {
+	deadline time.Time
+	hasDL    bool
+	canceled bool
+	err      error
+}
+
+func (f *fakeWaiter) Wait(ctx context.Context) error {
+	f.deadline, f.hasDL = ctx.Deadline()
+	f.canceled = ctx.Err() != nil
+
+	return f.err
+}
+
+func TestWaitRefreshes_WaitsUntilShutdownDeadline(t *testing.T) {
+	t.Parallel()
+
+	// The serve ctx is already canceled at shutdown; the wait must not inherit that.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	w := &fakeWaiter{}
+	deadline := time.Now().Add(shutdownTimeout)
+
+	waitRefreshes(ctx, slog.New(slog.DiscardHandler), w, deadline)
+
+	if !w.hasDL || !w.deadline.Equal(deadline) {
+		t.Errorf("Wait deadline = %v (set %t), want %v", w.deadline, w.hasDL, deadline)
+	}
+
+	if w.canceled {
+		t.Error("Wait got an already canceled ctx")
+	}
+}
+
+func TestWaitRefreshes_LogsTimeout(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	w := &fakeWaiter{err: context.DeadlineExceeded}
+	waitRefreshes(context.Background(), slog.New(slog.NewTextHandler(&buf, nil)), w, time.Now().Add(time.Second))
+
+	if !strings.Contains(buf.String(), "level=ERROR") {
+		t.Error("a Wait timeout was not logged")
+	}
+}
+
+// runSignalHelper is a serving process: the first signal starts its stop,
+// which then holds the process for signalHelperStop.
+func runSignalHelper() {
+	ctx, stop := signalContext(context.Background())
+	defer stop()
+
+	_, _ = fmt.Fprintln(os.Stdout, helperReady)
+
+	<-ctx.Done()
+
+	_, _ = fmt.Fprintln(os.Stdout, helperStopping)
+
+	time.Sleep(signalHelperStop)
+}
+
+// expectLine reads lines until want, failing the test at the end of output.
+func expectLine(t *testing.T, lines *bufio.Scanner, want string) {
+	t.Helper()
+
+	for lines.Scan() {
+		if lines.Text() == want {
+			return
+		}
+	}
+
+	t.Fatalf("the helper never printed %q (read error: %v)", want, lines.Err())
+}
+
+// startSignalHelper starts the test binary as runSignalHelper and returns it
+// once it handles signals, with its remaining output.
+func startSignalHelper(t *testing.T) (*exec.Cmd, *bufio.Scanner) {
+	t.Helper()
+
+	// The test binary itself, rerun as the helper process.
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSecondSignalExitsAtOnce$") //nolint:gosec // G204: the running test binary
+
+	cmd.Env = append(os.Environ(), envSignalHelper+"=1")
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout pipe: %v", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the helper: %v", err)
+	}
+
+	lines := bufio.NewScanner(stdout)
+	expectLine(t, lines, helperReady)
+
+	return cmd, lines
+}
+
+// TestSecondSignalExitsAtOnce: the first SIGINT starts the stop; a second
+// one during the stop ends the process at once, killed by the signal,
+// instead of after the stop's bound.
+func TestSecondSignalExitsAtOnce(t *testing.T) {
+	if os.Getenv(envSignalHelper) != "" {
+		runSignalHelper()
+
+		return
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("os.Interrupt cannot be sent to a process on Windows")
+	}
+
+	t.Parallel()
+
+	cmd, lines := startSignalHelper(t)
+
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatalf("first signal: %v", err)
+	}
+
+	expectLine(t, lines, helperStopping)
+
+	exited := make(chan error, 1)
+
+	go func() { exited <- cmd.Wait() }()
+
+	retry := time.NewTicker(signalRetry)
+	defer retry.Stop()
+
+	limit := time.After(serveWait)
+
+	for {
+		if err := cmd.Process.Signal(os.Interrupt); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Fatalf("second signal: %v", err)
+		}
+
+		select {
+		case err := <-exited:
+			if ee, ok := errors.AsType[*exec.ExitError](err); !ok || ee.ExitCode() != -1 {
+				t.Fatalf("helper ended with %v, want killed by the second signal", err)
+			}
+
+			return
+		case <-retry.C:
+		case <-limit:
+			t.Fatalf("the helper was still in its stop %v after the second signal", serveWait)
+		}
 	}
 }

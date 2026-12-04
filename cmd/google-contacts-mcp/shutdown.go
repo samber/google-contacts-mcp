@@ -7,7 +7,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"os/signal"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -218,4 +221,33 @@ func waitUntil(wg *sync.WaitGroup, deadline time.Time) bool {
 	case <-timer.C:
 		return false
 	}
+}
+
+// refreshWaiter is the part of the upstream client the stop waits on: its
+// running token refreshes.
+type refreshWaiter interface {
+	Wait(ctx context.Context) error
+}
+
+// waitRefreshes waits until deadline for running token refreshes. ctx is
+// usually canceled already, so the wait gets its own deadline. A timeout is
+// logged, not returned: the store closes anyway.
+func waitRefreshes(ctx context.Context, log *slog.Logger, w refreshWaiter, deadline time.Time) {
+	waitCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer cancel()
+
+	if err := w.Wait(waitCtx); err != nil {
+		log.ErrorContext(ctx, "shutdown: token refresh still running at the deadline; its new token may be lost",
+			slog.String("error", err.Error()))
+	}
+}
+
+// signalContext returns a context canceled at the first SIGINT or SIGTERM.
+// That first signal also restores the default handling, so a second one
+// during the stop ends the process at once.
+func signalContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
+
+	return ctx, stop
 }

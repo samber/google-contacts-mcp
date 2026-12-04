@@ -407,6 +407,14 @@ type testEnv struct {
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 
+	return newDrainingTestEnv(t, nil)
+}
+
+// newDrainingTestEnv is newTestEnv with an Upstream that starts no token
+// refresh once draining is closed.
+func newDrainingTestEnv(t *testing.T, draining <-chan struct{}) *testEnv {
+	t.Helper()
+
 	ctx := context.Background()
 	f := newFakeGoogle(t)
 
@@ -454,6 +462,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		PeopleBaseURL: f.srv.URL + "/",
 		RevokeURL:     f.srv.URL + "/revoke",
 		UserAgent:     testUserAgent,
+		Draining:      draining,
 	}, st, f.srv.Client())
 
 	return &testEnv{up: up, fake: f, st: st, userID: u.ID}
