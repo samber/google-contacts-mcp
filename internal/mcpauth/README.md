@@ -10,7 +10,7 @@ Spec: [`docs/superpowers/specs/2026-12-02-shared-mcp-auth-design.md`](https://gi
 - PKCE S256 on every code; exact redirect URI match apart from the host's case and the loopback port. A code works once: a second exchange answers `invalid_grant` and revokes the tokens the first one issued.
 - Redirect URIs (DCR, CIMD documents, authorization requests): `https`; `http` on a loopback host; private-use schemes with or without a dot, except `javascript`, `data`, `file`, `vbscript`, `blob`, `about`, `ms-msdt` and `search-ms`; no userinfo, fragment or non-ASCII host.
 - Errors before the redirect URI is verified show a page and never redirect (RFC 9700 4.11.2); after it, they redirect with `error`, `state` and `iss` (RFC 9207).
-- Authorization requests: `state` at most 512 bytes, other parameters at most 4 KiB, no repeats (`resource` up to 4), checked before anything is stored.
+- Authorization requests: `state` at most 2 KiB, other parameters at most 4 KiB, no repeats (`resource` up to 4), checked before anything is stored.
 - A wrong `resource` answers `invalid_target` at the authorization and the token endpoints; a refused token request spends nothing, so its code or refresh token still works. No `resource` still yields the `/mcp` audience.
 - Unknown scopes are ignored, never refused; the product scope is granted and reported in the token response.
 - Client keys: RSA 2048-4096, EC P-256, at most 20, `kid` at most 256 bytes; certificate fields (`x5c`, `x5u`, `x5t`, `x5t#S256`) are dropped. An inline set (DCR or CIMD `jwks`) is at most 8 KiB once normalized.

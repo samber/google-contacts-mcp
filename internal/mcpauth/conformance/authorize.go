@@ -18,7 +18,7 @@ const (
 	flowState = "conformance-state"
 	// maxStateBytes, maxParamBytes and maxResourceValues are the standard's
 	// authorization request caps.
-	maxStateBytes     = 512
+	maxStateBytes     = 2 << 10
 	maxParamBytes     = 4 << 10
 	maxResourceValues = 4
 	// resourcePath is the protected resource's path on the issuer.

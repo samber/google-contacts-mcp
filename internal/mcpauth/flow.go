@@ -46,8 +46,9 @@ const (
 	minPKCEChallenge = 43
 	maxPKCEChallenge = 128
 	// maxStateBytes caps state, stored in the pending row before any
-	// authentication; real clients send under 64 bytes.
-	maxStateBytes = 512
+	// authentication. ChatGPT sends a state of about 765 bytes; 2 KiB leaves
+	// room for a longer one while keeping the stored row small.
+	maxStateBytes = 2 << 10
 	// maxAuthorizeParamBytes caps every other parameter for the same reason;
 	// the longest real one is a redirect URI, at most 2 KiB at registration.
 	maxAuthorizeParamBytes = 4 << 10
