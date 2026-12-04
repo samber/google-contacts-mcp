@@ -1,7 +1,7 @@
 {
     "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
     "name": "google-contacts",
-    "version": "1.0.4",
+    "version": "1.0.5",
     "description": "Search, read, create, update and delete your Google Contacts, and manage contact groups, from ChatGPT. Hosted MCP server with OAuth sign-in through your Google account.",
     "author": {
         "name": "Samuel Berthe",
@@ -34,6 +34,57 @@
         "com.openai": {
             "publication": {
                 "countries": []
+            },
+            "review": {
+                "commerce": false,
+                "test_cases": {
+                    "positive": [
+                        {
+                            "description": "Create a contact.",
+                            "prompt": "Add a contact: Jane Doe, jane.doe@example.com, works at Acme as a designer.",
+                            "tools_triggered": "create_contacts",
+                            "expected_behavior": "Creates one contact with that name, e-mail address, company and job title, then reports the creation. The new contact shows in Google Contacts."
+                        },
+                        {
+                            "description": "Find a contact by name and read an e-mail address.",
+                            "prompt": "What is the e-mail address of my contact Alex Martin?",
+                            "tools_triggered": "search_contacts",
+                            "expected_behavior": "Searches the address book for Alex Martin and answers with the e-mail address stored on that contact. Makes no change to the address book."
+                        },
+                        {
+                            "description": "Read several contacts in full after a search.",
+                            "prompt": "Show me the phone numbers and job titles of Alex Martin and Sam Rivera.",
+                            "tools_triggered": "search_contacts, get_contacts",
+                            "expected_behavior": "Finds both contacts, reads them in one batch call and lists each phone number and job title. Makes no change to the address book."
+                        },
+                        {
+                            "description": "Merge new details into an existing contact by e-mail address.",
+                            "prompt": "Add the phone number +33 6 12 34 56 78 to the contact with e-mail alex.martin@example.com, and keep everything else.",
+                            "tools_triggered": "upsert_contact_by_email",
+                            "expected_behavior": "Finds the contact by e-mail address and adds the phone number. Existing fields stay unchanged. Reports the updated contact."
+                        },
+                        {
+                            "description": "List contact groups with their sizes.",
+                            "prompt": "List my contact groups and how many contacts each one has.",
+                            "tools_triggered": "list_contact_groups",
+                            "expected_behavior": "Lists each contact group by name with its member count. Makes no change to the address book."
+                        }
+                    ],
+                    "negative": [
+                        {
+                            "description": "Sending e-mail is out of scope: this plugin only manages the address book. The assistant should not call any tool of this plugin and should say it cannot send messages.",
+                            "prompt": "Send an e-mail to Alex Martin to say I will be late tomorrow."
+                        },
+                        {
+                            "description": "Calendar events are out of scope. The assistant should not call any tool of this plugin and should say it cannot create calendar events.",
+                            "prompt": "Create a meeting with Sam Rivera next Tuesday at 10:00 in my calendar."
+                        },
+                        {
+                            "description": "A general knowledge question has nothing to do with contacts. The assistant should answer without calling any tool of this plugin.",
+                            "prompt": "What is the capital of Australia?"
+                        }
+                    ]
+                }
             }
         }
     }

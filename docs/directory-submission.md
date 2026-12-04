@@ -90,20 +90,24 @@ Package rules worth remembering: one remote MCP server, no `headers`, no credent
 
 ### Test cases
 
+The OpenAI plugin declares these in `plugin/openai/.agent-plugin/plugin.json` (`extensions.com.openai.review.test_cases`): exactly five positive and three negative, with `tools_triggered` and `expected_behavior` on every positive one. `TestOpenAIPluginReviewTestCases` pins the counts and checks each expected tool exists. The Claude portal takes the same prompts by hand. Keep the two in step.
+
+Reviewer sign-in is not in the ZIP: enter it in the portal under Metadata & Skills > Review information > Review details. Use a dedicated Google test account without MFA, listed as a test user while the Google app is in testing mode. Seed it with contacts Alex Martin (e-mail `alex.martin@example.com`) and Sam Rivera (a phone number and a job title each), and at least one contact group. The submission also needs `demo_recording_url`, a video of the five positive cases.
+
 Five that should work:
 
-| Prompt                                                    | Tools                                                                     | Expected behavior                                  |
-| --------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------- |
-| Find the e-mail address of Alex Martin.                   | `search_contacts`                                                         | Returns the matching contact's e-mail.             |
-| Add a contact: Jane Doe, jane@example.com, works at Acme. | `search_contacts`, `create_contacts`                                       | Checks for a duplicate, then creates the contact.  |
-| Change Jane Doe's job title to CTO.                       | `search_contacts`, `update_contact`                                       | Updates only the job title.                        |
-| Create a group called Conference and add Jane Doe to it.  | `create_contact_group`, `search_contacts`, `modify_contact_group_members` | Creates the group, then adds the contact.          |
-| List my contact groups.                                   | `list_contact_groups`                                                     | Returns user and system groups with member counts. |
+| Prompt                                                                                                    | Tools                             | Expected behavior                                    |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------- | ---------------------------------------------------- |
+| Add a contact: Jane Doe, jane.doe@example.com, works at Acme as a designer.                               | `create_contacts`                 | Creates one contact with all fields.                 |
+| What is the e-mail address of my contact Alex Martin?                                                     | `search_contacts`                 | Returns the matching contact's e-mail. No change.    |
+| Show me the phone numbers and job titles of Alex Martin and Sam Rivera.                                   | `search_contacts`, `get_contacts` | Reads both contacts in one batch. No change.         |
+| Add the phone number +33 6 12 34 56 78 to the contact with e-mail alex.martin@example.com, keep the rest. | `upsert_contact_by_email`         | Adds the phone number, other fields unchanged.       |
+| List my contact groups and how many contacts each one has.                                                | `list_contact_groups`             | Returns each group with its member count. No change. |
 
 Three that should not trigger the plugin:
 
-| Prompt                                    | Why                                                    |
-| ----------------------------------------- | ------------------------------------------------------ |
-| Send an e-mail to Jane Doe.               | The plugin cannot send mail.                           |
-| What is on my calendar tomorrow?          | No calendar access.                                    |
-| Find the phone number of Acme on the web. | The plugin reads the user's own contacts, not the web. |
+| Prompt                                                        | Why                          |
+| ------------------------------------------------------------- | ---------------------------- |
+| Send an e-mail to Alex Martin to say I will be late tomorrow. | The plugin cannot send mail. |
+| Create a meeting with Sam Rivera next Tuesday at 10:00.       | No calendar access.          |
+| What is the capital of Australia?                             | Unrelated to contacts.       |
