@@ -7,10 +7,14 @@ on:
     paths:
       - 'site/**'
       - '.github/workflows/site.yml'
+      # The gate compares the site's tool list with the Go tool definitions.
+      - 'internal/tools/*.go'
   pull_request:
     paths:
       - 'site/**'
       - '.github/workflows/site.yml'
+      # The gate compares the site's tool list with the Go tool definitions.
+      - 'internal/tools/*.go'
 
 permissions:
   contents: read

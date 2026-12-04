@@ -38,7 +38,7 @@ node scripts/optimize-images.mjs  # then write public/og-optimized.png from it; 
 
 ## Gates
 
-Run `check`, `test`, `build`, `verify` before every commit that touches `site/`. CI runs them too (`.github/workflows/site.yml`, on push to `main` and PRs touching `site/**`), building before `test` since the gate's tests read `dist/`.
+Run `check`, `test`, `build`, `verify` before every commit that touches `site/`. CI runs them too (`.github/workflows/site.yml`, on push to `main` and PRs touching `site/**` or `internal/tools/*.go`, which the gate reads), building before `test` since the gate's tests read `dist/`.
 
 - `scripts/check-contrast.mjs`: WCAG contrast of the palette tokens, light and dark.
 - `scripts/check-dist.mjs`: built pages, canonical URLs, one `h1`, titles of 60 characters at most and meta descriptions of 70 to 160, each unique per indexable page, footer links, no external host, JSON-LD, sitemap, `robots.txt`, `llms.txt` linking `llms-full.txt`, `llms-full.txt` with every tool and FAQ question, a `rel="alternate"` link to it on every page, `og.png` kept as the original with every page's `og:image` and `twitter:image` on `og-optimized.png`, scripts under 1.5 KB gzipped, tool list equal to `internal/tools`, privacy and terms requirements, the `NOT_AFFILIATED` sentence ("not affiliated with or endorsed by Google") in the footer and on the privacy page.
