@@ -865,3 +865,38 @@ func TestGet_CanceledContext(t *testing.T) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
 }
+
+func TestErrorMessageNeverContainsBody(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusBadGateway} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+
+			env := newTestEnv(t)
+			env.up.warmed.Store(env.userID, true)
+			env.fake.override = func(w http.ResponseWriter, _ *http.Request, rt string) bool {
+				if rt != routeSearch {
+					return false
+				}
+
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"error":{"code":`+strconv.Itoa(status)+`,"message":"`+testSecretBody+`"}}`)
+
+				return true
+			}
+
+			_, err := env.people(t).Search(context.Background(), "ada", 5)
+			if err == nil {
+				t.Fatal("err = nil, want an error")
+			}
+
+			for _, s := range []string{testSecretBody, env.fake.srv.URL, "searchContacts"} {
+				if strings.Contains(err.Error(), s) {
+					t.Errorf("error text %q leaks %q", err, s)
+				}
+			}
+		})
+	}
+}

@@ -10,7 +10,8 @@
 - Token names in `src/styles/tokens.css` are fixed by `scripts/check-contrast.mjs`: `--red` is the "never kept" red, `--mark` the pale mint for fields the assistant wrote; `--mint` is the solid secondary colour (buttons, badges). The owner rejected yellow.
 - The connector URL box (`ConnectorUrl.astro`) appears twice (hero, closing step 1): give each instance a unique `id`; the copy script binds every `[data-copy-root]`.
 - The header's GitHub star count is fetched once at build time (`src/data/github.ts`); visitors' browsers never call GitHub. It is hidden while the repository is private, the API is unreachable, or the count is 100 or lower (`MIN_STARS_SHOWN` in `Header.astro`). The badge uses GitHub's star yellow. The "Support this free service" button is solid coral (`#d92d56`, `--g3` darkened for white text); both header buttons share the `.button` class (8px radius, lift-on-hover motion).
-- `public/manifest.json` and the 96/192/512 px PNG icons come from `node scripts/icons.mjs` (reads `public/favicon.svg`). `public/<key>.txt` is the IndexNow key file: its name and content are the same key, and it must stay served at the site root.
+- `public/manifest.json` and the 96/192/512 px PNG icons come from `node scripts/icons.mjs` (reads `public/favicon.svg`). `public/<key>.txt` is the IndexNow key file: its name and content are the same key, this site's own (never another site's), and it must stay served at the site root; the dist gate checks both.
+- `/llms.txt` (summary) and `/llms-full.txt` (every fact of the public pages, FAQ included) are built by `src/data/llms.ts` from the constants the pages use.
 - Logos (Gmail, GitHub) come from the `simple-icons` dev dependency, inlined at build time.
 - Check every visual change in a real browser before reporting it: `astro preview`, then screenshots. Gates do not catch white text on white cards or missing spaces before inline spans (`{' '}`).
 - Example people and companies (Camille Durand, Halvard Robotics, `*.example` domains) are fictional. Tool arguments shown in demos must match the JSON names in `internal/tools/handlers.go`.
@@ -31,15 +32,16 @@ npm run check    # astro check (types)
 npm test         # unit tests of the page scripts
 npm run build    # static build into dist/
 npm run verify   # contrast of the tokens + the dist gate (run after build)
-node scripts/og.mjs  # regenerate public/og.png by hand when the design changes
+node scripts/og.mjs  # regenerate public/og.png by hand when the design changes; it reads the logo from public/favicon.svg
+node scripts/optimize-images.mjs  # then write public/og-optimized.png from it; commit both PNGs
 ```
 
 ## Gates
 
-Run `check`, `test`, `build`, `verify` before every commit that touches `site/`.
+Run `check`, `test`, `build`, `verify` before every commit that touches `site/`. CI runs them too (`.github/workflows/site.yml`, on push to `main` and PRs touching `site/**` or `internal/tools/*.go`, which the gate reads), building before `test` since the gate's tests read `dist/`.
 
 - `scripts/check-contrast.mjs`: WCAG contrast of the palette tokens, light and dark.
-- `scripts/check-dist.mjs`: built pages, canonical URLs, one `h1`, footer links, no external host, JSON-LD, sitemap, `robots.txt`, `llms.txt`, `og.png`, scripts under 1.5 KB gzipped, tool list equal to `internal/tools`, privacy and terms requirements.
+- `scripts/check-dist.mjs`: built pages, canonical URLs, one `h1`, titles of 60 characters at most and meta descriptions of 70 to 160, each unique per indexable page, footer links, no external host, JSON-LD, sitemap, `robots.txt`, `llms.txt` linking `llms-full.txt`, `llms-full.txt` with every tool and FAQ question, a `rel="alternate"` link to it on every page, `og.png` kept as the original with every page's `og:image` and `twitter:image` on `og-optimized.png`, scripts under 1.5 KB gzipped, tool list equal to `internal/tools`, privacy and terms requirements, the `NOT_AFFILIATED` sentence ("not affiliated with or endorsed by Google") in the footer and in the privacy page's body (its `main`, so the footer copy cannot stand in).
 - Lighthouse on `/` and `/privacy` is a manual pre-launch check: target above 90 on all four scores.
 
 ## Rules

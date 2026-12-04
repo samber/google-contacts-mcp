@@ -1,6 +1,6 @@
 ---
 import Legal from '../layouts/Legal.astro';
-import { LEGAL_UPDATED, OPERATOR_EMAIL, OPERATOR_NAME } from '../data/site';
+import { LEGAL_UPDATED, NOT_AFFILIATED, OPERATOR_EMAIL, OPERATOR_NAME } from '../data/site';
 
 const GOOGLE_POLICY_URL = 'https://developers.google.com/terms/api-services-user-data-policy';
 const GOOGLE_PERMISSIONS_URL = 'https://myaccount.google.com/permissions';
@@ -20,6 +20,7 @@ const INACTIVITY_DAYS = 180;
     This service is operated by {OPERATOR_NAME}, an individual, who is responsible for your data. Contact:{' '}
     <a href={`mailto:${OPERATOR_EMAIL}`}>{OPERATOR_EMAIL}</a>.
   </p>
+  <p>{NOT_AFFILIATED}</p>
 
   <h2>What the service does</h2>
   <p>

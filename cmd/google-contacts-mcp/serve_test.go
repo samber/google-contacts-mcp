@@ -35,6 +35,7 @@ func serveConfig(t *testing.T, extra ...string) config.Config {
 
 	args := append([]string{
 		"--base-url=http://localhost:8080",
+		"--site-url=http://localhost:4321",
 		"--listen=127.0.0.1:0",
 		"--db-path=" + filepath.Join(t.TempDir(), "db.sqlite"),
 		"--google-client-id=client-id",
@@ -223,7 +224,13 @@ func TestRunServe_ListenErrorFails(t *testing.T) {
 func TestNewHTTPServer_Timeouts(t *testing.T) {
 	t.Parallel()
 
-	srv := newHTTPServer(":0", http.NotFoundHandler(), slog.Default())
+	requests := t.Context()
+
+	srv := newHTTPServer(requests, ":0", http.NotFoundHandler(), slog.Default())
+	if got := srv.BaseContext(nil); got != requests {
+		t.Error("request contexts do not derive from the requests context")
+	}
+
 	if srv.ReadTimeout != readTimeout || srv.ReadHeaderTimeout != readHeaderTimeout || srv.IdleTimeout != idleTimeout {
 		t.Errorf("timeouts = read %v, header %v, idle %v", srv.ReadTimeout, srv.ReadHeaderTimeout, srv.IdleTimeout)
 	}

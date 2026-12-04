@@ -9,12 +9,12 @@
 
 ## Package map
 
-- `cmd/google-contacts-mcp`: subcommands `serve`, `genkey`, `rekey`, `disconnect`, `version`; wiring in `serve.go` (`authConfig`, `newApp`). `TestConformanceGC` runs the shared suite against that wiring, Google faked.
+- `cmd/google-contacts-mcp`: subcommands `serve`, `genkey`, `rekey`, `disconnect`, `version`, listed once in `allCommands` (unknown-command message; a test checks `config.Usage` names each); wiring in `serve.go` (`authConfig`, `newApp`). `version.go` (the same file in the sibling servers, `binaryName` and comments naming the upstream aside): `main.version` from `-ldflags`, else the build info (module version, then the VCS revision), else `dev`; `userAgent()` (`google-contacts-mcp/<version>`) goes on every Google call. Shutdown (`shutdown.go`, byte-identical in the sibling servers, `shutdownTimeout` 1 minute in total): the jobs stop taking new work at the signal, `subscriptions/listen` streams end at once and no new Google token refresh starts (both on `draining`: `tools.Deps.Draining`, `google.UpstreamConfig.Draining`), other requests run to their end; at the drain deadline (1 minute minus `shutdownReserve`, 5 s) the ones still running are canceled and their handlers awaited (`inFlight`); then the jobs and the running refreshes end (`waitRefreshes`) and the store closes, within the same minute. No refresh starts after the signal, so its 30 s bound ends every refresh before the drain deadline. `signalContext` restores the default signal handling at the first signal: a second one exits at once. A stop that cancels requests at that deadline makes `serve` exit non-zero, as a start or serve failure does. `TestConformanceGC` runs the shared suite against that wiring, Google faked.
 - `internal/brand`: the site's `tokens.css`, `favicon.svg` and Schibsted Grotesk font (OFL), embedded for the authorization pages; `Branding(siteURL)` returns them. Tests keep the copies byte-identical to `site/`.
-- `internal/config`: flags plus env vars named after the flags, per-command required values.
+- `internal/config`: flags plus env vars named after the flags, per-command required values. `Usage` lists the subcommands (`commandsUsage`), the flags and the env-only secrets.
 - `internal/contacts`: contact model, People API mapping, enrich/merge rules, typed errors.
 - `internal/crypto`: rotatable AES-256-GCM keyring (`keyid:base64`).
-- `internal/google`: Google OAuth exchange, per-user token source, People API client.
+- `internal/google`: Google OAuth exchange, per-user token source, People API client. Once `UpstreamConfig.Draining` closes, no token refresh starts (`ErrShuttingDown`, worded as Google unreachable); `Upstream.Wait` waits for the running refreshes. `UserAgentTransport` sets the User-Agent of every Google call, overriding the People client library's own. Every Google client refuses redirects (`NoRedirect`): a 3xx fails like any non-2xx answer, so the bearer or client secret never reaches another host.
 - `internal/googleauth`: Google sign-in behind `mcpauth` (`mcpauth.Upstream`): redirect with PKCE and nonce; ID token, contacts scope and `--allowed-domains` checks; user and Google token save.
   - Refusals render `templates/google_error.html` in the shared layout (`PageTemplates`, `UsePages`).
   - `googletest/`: fake Google (authorization page, token endpoint, signed ID tokens, contact groups) for tests only.
@@ -26,8 +26,8 @@
 - `internal/store`: SQLite store, embedded migrations, users and encrypted Google tokens. `AuthStore` opens the `mcpauth` store on the same database.
   - `Open` runs the `mcpauth` migrations (recorded as `mcpauth/NNN_*.sql`) before the app's: `003_mcpauth_switch.sql` copies DCR clients into `auth_clients`, then drops the old OAuth tables.
   - `Open` refuses, before migrating, a database recording a migration of either set this binary does not embed (`ErrUnknownMigration`); such a file is never deleted.
-- `internal/tools`: MCP server, its `instructions` for client models, and twelve contact tools. `list_contacts` `group` filter scans `connections.list` pages (no Google group filter exists) behind its own `g1.` page token. `runTool` recovers a panicking tool call into `internal error`, logged at error with its stack, never the panic value. `handle` recovers a panic after it (call log, metrics, error mapping) the same way; a panic in that recovery's own log line is dropped.
-- `internal/web`: HTTP mux (MCP on every method, so the bearer challenge answers any of them; OAuth via `AuthServer`), `GET /` redirect to `--site-url`, `GET /.well-known/openai-apps-challenge` (only with `--openai-apps-challenge`), metrics basic auth. Renders no page.
+- `internal/tools`: MCP server, its `instructions` for client models, and twelve contact tools. `endListenWhenDraining` ends `subscriptions/listen` streams when `Deps.Draining` closes (the stateless handler answers GET with 405, so these are its only long-lived streams); `callContext` cancels a tool call when its HTTP request ends (shutdown or client gone), which go-sdk does not do. `list_contacts` `group` filter scans `connections.list` pages (no Google group filter exists) behind its own `g1.` page token. `runTool` recovers a panicking tool call into `internal error`, logged at error with its stack, never the panic value. `handle` recovers a panic after it (call log, metrics, error mapping) the same way; a panic in that recovery's own log line is dropped.
+- `internal/web`: HTTP mux (MCP on every method, so the bearer challenge answers any of them; OAuth via `AuthServer`), `GET /` redirect to `--site-url` (required by `serve`; `New` panics without it), `GET /.well-known/openai-apps-challenge` (only with `--openai-apps-challenge`), metrics basic auth. Renders no page.
 - `plugin/openai/`: ChatGPT/Codex plugin package (`.agent-plugin/plugin.json`, `.mcp.json`, icon); `make plugin-openai` zips it into `dist/`. `internal/tools/plugin_test.go` checks that the manifest names `.mcp.json`, that `.mcp.json` holds only `mcpServers` (`TestOpenAIPluginPackage`) and that the icon is a copy of `site/public/web-app-manifest-512x512.png` (`TestOpenAIPluginIconMatchesSiteIcon`). Submission steps for it and for the Claude connector: `docs/directory-submission.md`.
 - `site/`: Astro website (landing page, privacy policy, terms of service) for the hosted instance; own gates and rules in `site/CLAUDE.md`.
 
@@ -44,15 +44,17 @@ make test             # go test -race -v ./...
 
 Run `make plugin-openai` whenever anything in `plugin/openai/` changes, or a tool name, title or description changes. Bump `version` in `plugin/openai/.agent-plugin/plugin.json` first: OpenAI rejects a changed package with an old version. Then upload `dist/google-contacts-openai-plugin.zip` in the OpenAI portal.
 
-Other `make` targets: `build`, `coverage` (writes `cover.out`, `cover.html`), `bench`, `watch-test`, `tools`, `lint-fix`, `mcpauth-source`, `audit`, `outdated`, `weight`.
+Other `make` targets: `build` (compiles every package, then writes `dist/google-contacts-mcp` stamped with `git describe`; `VERSION=` overrides), `coverage` (writes `cover.out`, `cover.html`), `watch-test`, `tools`, `lint-fix`, `mcpauth-source`, `audit`, `outdated`, `weight`.
 
 ## CI and automation
 
 - `.github/workflows/test.yml`: push to `main` and PRs; matrix Go `go.mod` + `stable`; runs `make build`, `make test`, `make coverage`, uploads to Codecov on `stable`.
+- `.github/workflows/site.yml`: push to `main` and PRs touching `site/**`, the workflow or `internal/tools/*.go` (the gate compares the site's tool list with them); Node from `site/package.json` engines; runs the site gates in `site/` (`npm ci`, `check`, `build`, `test`, `verify`; the gate's tests read `dist/`, so `build` comes first), telemetry off.
 - `.github/workflows/lint.yml`: push to `main`, PRs, weekly cron, manual; `golangci-lint-action` with `.golangci.yml` on Go `stable`. Linter version not pinned.
 - `.github/workflows/security.yml`: push to `main`, PRs, weekly cron, manual; Bearer, CodeQL, two Trivy jobs (ignore list in `.trivyignore`, empty). `govulncheck` job commented out.
 - `.github/workflows/release.yml`: manual dispatch with a `semver` input (owner only); runs `make test`, tags, creates a GitHub release. Publishes no binary and no Docker image.
 - `.github/workflows/dependabot-automerge.yaml`: auto-merge (squash) of Dependabot `github_actions` PRs only.
+- `.github/dependabot.yml`: monthly updates of GitHub Actions, Go modules and npm (`site/`). npm patch updates and TypeScript major updates are ignored (`astro check` refuses TypeScript 7; the site pins `^6.0.3`); `astro` and `@astrojs/*` move together in one PR.
 
 ## Shared package rule
 
@@ -99,6 +101,7 @@ Other `make` targets: `build`, `coverage` (writes `cover.out`, `cover.html`), `b
 ## Conventions
 
 - Never log contact data, tool arguments or results above `debug`. Never log tokens, codes, secrets or Google response bodies.
+  - A type holding a secret shows `[redacted]` in its `String`, `GoString` and `LogValue` (`config.Config`, `google.UpstreamConfig`), tested with `%v`, `%+v`, `%#v` and slog. `config.Config` prints only the count of its positional arguments: one can be an e-mail address.
 - No magic numbers or strings inline: named constants, each with one-line "why" comment.
 - Never ignore error. Structured `slog` logging.
 - User deletion runs `deleteChildRows` (`internal/store/users.go`): the explicit `deleteUserChildren` list, then `mcpauth` `DeleteUserRows`, in one transaction. Add every new per-user table to the list.

@@ -36,6 +36,8 @@ const (
 	testContactA = "people/a"
 	// testURLErrOpGet is the Op value net/http sets on url.Error for GET requests.
 	testURLErrOpGet = "Get"
+	// testUserAgent is the User-Agent the test Upstream sends to Google.
+	testUserAgent = "google-contacts-mcp/v9.9.9-test"
 )
 
 // Route keys used by fakeGoogle to count and override requests.
@@ -68,6 +70,7 @@ type fakeGoogle struct {
 	lastQuery     map[string]string // route -> raw query of the last request
 	lastBody      map[string][]byte // route -> body of the last request
 	lastAuth      map[string]string // route -> Authorization header of the last request
+	lastUA        map[string]string // route -> User-Agent header of the last request
 	lastPath      map[string]string // route -> path of the last request
 	groups        []*people.ContactGroup
 
@@ -93,6 +96,7 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 		lastQuery: map[string]string{},
 		lastBody:  map[string][]byte{},
 		lastAuth:  map[string]string{},
+		lastUA:    map[string]string{},
 		lastPath:  map[string]string{},
 		newAccess: testAccessTokenNew,
 	}
@@ -107,6 +111,14 @@ func (f *fakeGoogle) count(route string) int {
 	defer f.mu.Unlock()
 
 	return f.hits[route]
+}
+
+// userAgent returns the User-Agent header of the last request on route.
+func (f *fakeGoogle) userAgent(route string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.lastUA[route]
 }
 
 func (f *fakeGoogle) last(route string) (query string, body []byte, auth, path string) {
@@ -180,6 +192,7 @@ func (f *fakeGoogle) record(rt string, r *http.Request, body []byte) func(http.R
 	f.lastQuery[rt] = r.URL.RawQuery
 	f.lastBody[rt] = body
 	f.lastAuth[rt] = r.Header.Get("Authorization")
+	f.lastUA[rt] = r.Header.Get("User-Agent")
 	f.lastPath[rt] = r.URL.Path
 
 	if rt == routeSearch && r.URL.Query().Get("query") == "" {
@@ -394,6 +407,14 @@ type testEnv struct {
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 
+	return newDrainingTestEnv(t, nil)
+}
+
+// newDrainingTestEnv is newTestEnv with an Upstream that starts no token
+// refresh once draining is closed.
+func newDrainingTestEnv(t *testing.T, draining <-chan struct{}) *testEnv {
+	t.Helper()
+
 	ctx := context.Background()
 	f := newFakeGoogle(t)
 
@@ -440,6 +461,8 @@ func newTestEnv(t *testing.T) *testEnv {
 		},
 		PeopleBaseURL: f.srv.URL + "/",
 		RevokeURL:     f.srv.URL + "/revoke",
+		UserAgent:     testUserAgent,
+		Draining:      draining,
 	}, st, f.srv.Client())
 
 	return &testEnv{up: up, fake: f, st: st, userID: u.ID}

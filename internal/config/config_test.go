@@ -1,8 +1,11 @@
 package config
 
 import (
+	"bytes"
+	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,7 +17,11 @@ import (
 var requiredArgs = []string{
 	"--base-url=https://contacts.example.com",
 	"--google-client-id=client-id",
+	"--site-url=" + testSiteURL,
 }
+
+// testSiteURL is the website URL of requiredArgs.
+const testSiteURL = "https://site.example.com"
 
 // testEncryptionKeys is a syntactically plausible keyring entry; Load only
 // checks that the value is non-empty.
@@ -39,6 +46,19 @@ func envFunc(extra map[string]string) func(string) string {
 
 func withArgs(extra ...string) []string {
 	return append(append([]string{}, requiredArgs...), extra...)
+}
+
+// withoutArg returns requiredArgs without the flag named prefix ("--site-url").
+func withoutArg(prefix string) []string {
+	var args []string
+
+	for _, a := range requiredArgs {
+		if !strings.HasPrefix(a, prefix+"=") {
+			args = append(args, a)
+		}
+	}
+
+	return args
 }
 
 func TestLoad_Defaults(t *testing.T) {
@@ -104,8 +124,8 @@ func TestLoad_ProvidedValues(t *testing.T) {
 		t.Errorf("secrets not read from env: %q %q", cfg.GoogleClientSecret, cfg.EncryptionKeys)
 	}
 
-	if cfg.SiteURL != nil {
-		t.Errorf("SiteURL = %v, want nil when unset", cfg.SiteURL)
+	if cfg.SiteURL == nil || cfg.SiteURL.String() != testSiteURL {
+		t.Errorf("SiteURL = %v, want %q", cfg.SiteURL, testSiteURL)
 	}
 }
 
@@ -151,7 +171,7 @@ func TestLoad_SiteURL(t *testing.T) {
 func TestLoad_SiteURLFromEnv(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := Load(CmdServe, withArgs(), envFunc(map[string]string{"SITE_URL": "https://site.example.com"}))
+	cfg, err := Load(CmdServe, withoutArg("--site-url"), envFunc(map[string]string{"SITE_URL": "https://site.example.com"}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -315,20 +335,13 @@ func TestLoad_Required(t *testing.T) {
 	flagCases := map[string]string{
 		"base-url":         "--base-url",
 		"google-client-id": "--google-client-id",
+		"site-url":         "--site-url",
 	}
 	for name, prefix := range flagCases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			var args []string
-
-			for _, a := range requiredArgs {
-				if !strings.HasPrefix(a, prefix+"=") {
-					args = append(args, a)
-				}
-			}
-
-			_, err := Load(CmdServe, args, envFunc(nil))
+			_, err := Load(CmdServe, withoutArg(prefix), envFunc(nil))
 			if err == nil || !strings.Contains(err.Error(), name) {
 				t.Errorf("err = %v, want error naming %s", err, name)
 			}
@@ -372,10 +385,7 @@ func TestLoad_BaseURLMustBeHTTPSOrigin(t *testing.T) {
 		t.Run(raw, func(t *testing.T) {
 			t.Parallel()
 
-			args := []string{
-				"--base-url=" + raw,
-				"--google-client-id=client-id",
-			}
+			args := append(withoutArg("--base-url"), "--base-url="+raw)
 
 			_, err := Load(CmdServe, args, envFunc(nil))
 			if ok && err != nil {
@@ -542,6 +552,10 @@ func TestLoad_RekeyMinimalRequirements(t *testing.T) {
 		t.Errorf("cfg = %+v", cfg)
 	}
 
+	if cfg.SiteURL != nil {
+		t.Errorf("SiteURL = %v, want nil: only serve reads --site-url", cfg.SiteURL)
+	}
+
 	if _, err := Load(CmdRekey, nil, func(string) string { return "" }); err == nil ||
 		!strings.Contains(err.Error(), envEncryptionKeys) {
 		t.Errorf("missing keys: err = %v", err)
@@ -609,7 +623,7 @@ func TestLoad_GoogleCredentialsTrimmed(t *testing.T) {
 	secret := requiredEnv[envGoogleClientSecret]
 
 	// requiredArgs without --google-client-id, so the id comes from the env.
-	cfg, err := Load(CmdServe, requiredArgs[:1], envFunc(map[string]string{
+	cfg, err := Load(CmdServe, withoutArg("--google-client-id"), envFunc(map[string]string{
 		EnvName(flagGoogleClientID): " client-id\n",
 		envGoogleClientSecret:       "\t" + secret + "\n",
 	}))
@@ -651,5 +665,111 @@ func TestLoad_EncryptionKeysTrimmed(t *testing.T) {
 	if _, err := Load(CmdServe, withArgs(), envFunc(map[string]string{envEncryptionKeys: " \n"})); err == nil ||
 		!strings.Contains(err.Error(), want) {
 		t.Errorf("whitespace-only keys: err = %v, want %q", err, want)
+	}
+}
+
+// TestUsage_ListsCommandsAndEnvRule checks that the help lists every
+// subcommand with its argument, and the env var rule in the wording shared by
+// the MCP servers of this family.
+func TestUsage_ListsCommandsAndEnvRule(t *testing.T) {
+	t.Parallel()
+
+	var sb strings.Builder
+
+	Usage(&sb)
+
+	for _, want := range []string{
+		"serve (default)", "genkey", "rekey", "disconnect <email|google-sub>", "version",
+		"Every flag also reads an env var named after it in upper snake case (--db-path: DB_PATH); the flag wins.",
+	} {
+		if !strings.Contains(sb.String(), want) {
+			t.Errorf("Usage lacks %q:\n%s", want, sb.String())
+		}
+	}
+}
+
+// TestConfigPrintingRedactsSecrets: printing or logging a Config never shows
+// its secrets and still shows the other fields.
+func TestConfigPrintingRedactsSecrets(t *testing.T) {
+	t.Parallel()
+
+	parse := func(raw string) *url.URL {
+		t.Helper()
+
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", raw, err)
+		}
+
+		return u
+	}
+
+	// hidden are the secrets and the positional argument, which can be a
+	// user's e-mail address (disconnect).
+	hidden := []string{
+		"printed-google-client-secret-0123",
+		"printed-encryption-keys-0123456789",
+		"printed-metrics-password-0123456",
+		"printed-user@example.com",
+	}
+	cfg := Config{
+		BaseURL:             parse("https://printed-base.example.com"),
+		Listen:              "127.0.0.1:18080",
+		DBPath:              "/var/lib/printed-db.sqlite",
+		GoogleClientID:      "printed-client-id",
+		GoogleClientSecret:  hidden[0],
+		EncryptionKeys:      hidden[1],
+		AllowedDomains:      []string{"printed-domain.example.org"},
+		LogLevel:            slog.LevelWarn,
+		MetricsPath:         "/printed-metrics",
+		MetricsListen:       "127.0.0.1:19090",
+		MetricsUser:         "printed-metrics-user",
+		MetricsPassword:     hidden[2],
+		RateLimitReads:      4242,
+		RateLimitWrites:     2424,
+		SiteURL:             parse("https://printed-site.example.com"),
+		OpenAIAppsChallenge: "printed-challenge",
+		Args:                []string{hidden[3]},
+	}
+	visible := []string{
+		"https://printed-base.example.com", cfg.Listen, cfg.DBPath, cfg.GoogleClientID,
+		"printed-domain.example.org", "WARN", cfg.MetricsPath, cfg.MetricsListen, cfg.MetricsUser,
+		"4242", "2424", "https://printed-site.example.com", cfg.OpenAIAppsChallenge,
+	}
+
+	var logs bytes.Buffer
+
+	slog.New(slog.NewJSONHandler(&logs, nil)).Info("config", slog.Any("cfg", cfg))
+
+	outputs := map[string]string{
+		"%v":   fmt.Sprintf("%v", cfg),
+		"%+v":  fmt.Sprintf("%+v", cfg),
+		"%#v":  fmt.Sprintf("%#v", cfg),
+		"&%+v": fmt.Sprintf("%+v", &cfg),
+		"&%#v": fmt.Sprintf("%#v", &cfg),
+		"slog": logs.String(),
+	}
+	for name, out := range outputs {
+		for _, secret := range hidden {
+			if strings.Contains(out, secret) {
+				t.Errorf("%s leaks %q: %s", name, secret, out)
+			}
+		}
+
+		for _, want := range visible {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s lacks %q: %s", name, want, out)
+			}
+		}
+	}
+
+	// The positional arguments print as a count.
+	if out := fmt.Sprintf("%v", cfg); !strings.Contains(out, "args=1") {
+		t.Errorf("%%v lacks the argument count args=1: %s", out)
+	}
+
+	// A zero Config, nil URLs included, prints without a panic.
+	if out := fmt.Sprintf("%v", Config{}); strings.Contains(out, "PANIC") {
+		t.Errorf("zero Config prints %s", out)
 	}
 }

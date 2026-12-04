@@ -368,7 +368,7 @@ func TestToolLog_GoogleUnreachable(t *testing.T) {
 	}
 }
 
-func TestToolLog_CanceledIsInfo(t *testing.T) {
+func TestToolCallCanceledIsInfo(t *testing.T) {
 	t.Parallel()
 
 	h, buf := logHarness(t, slog.LevelInfo)
@@ -377,7 +377,15 @@ func TestToolLog_CanceledIsInfo(t *testing.T) {
 
 	rec := toolLine(t, buf, toolSearchContacts)
 	if rec[keyStatus] != statusCanceled || rec["level"] != "INFO" {
-		t.Errorf("tool call line = %v, want INFO with status canceled", rec)
+		t.Errorf("line = %v, want INFO with status canceled", rec)
+	}
+
+	if _, ok := rec[keyErrorClass]; ok {
+		t.Errorf("canceled call logged as a failure: %v", rec)
+	}
+
+	if got := mapError(context.Canceled, msgContactNotFound).Error(); got != msgCanceled {
+		t.Errorf("context.Canceled = %q", got)
 	}
 
 	if failed := buf.lines(t, "tool call failed"); len(failed) != 0 {

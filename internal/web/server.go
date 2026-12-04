@@ -36,11 +36,15 @@ type AuthServer interface {
 	Mount(mux *http.ServeMux)
 }
 
-// New returns the main listener's handler. GET / redirects to cfg.SiteURL when
-// set; otherwise it is an ordinary 404. metricsHandler is served on
+// New returns the main listener's handler. GET / redirects to cfg.SiteURL,
+// which config requires for serve. metricsHandler is served on
 // cfg.MetricsPath behind Basic auth only when metrics are enabled without a
 // separate listener; otherwise that path is an ordinary 404.
 func New(cfg config.Config, authSrv AuthServer, mcpHandler, metricsHandler http.Handler) http.Handler {
+	if cfg.SiteURL == nil {
+		panic("web.New: config.SiteURL is required; config.Load enforces it for serve")
+	}
+
 	mux := http.NewServeMux()
 	authSrv.Mount(mux)
 	mux.Handle(pathMCP, mcpHandler)
@@ -49,11 +53,9 @@ func New(cfg config.Config, authSrv AuthServer, mcpHandler, metricsHandler http.
 		mux.Handle(patternOpenAIChallenge, openAIChallengeHandler(cfg.OpenAIAppsChallenge))
 	}
 
-	if cfg.SiteURL != nil {
-		// 302, not 301: browsers cache a 301 forever, which would pin the
-		// redirect after the website moves.
-		mux.Handle(patternHome, http.RedirectHandler(cfg.SiteURL.String(), http.StatusFound))
-	}
+	// 302, not 301: browsers cache a 301 forever, which would pin the
+	// redirect after the website moves.
+	mux.Handle(patternHome, http.RedirectHandler(cfg.SiteURL.String(), http.StatusFound))
 
 	if !cfg.Metrics || cfg.MetricsListen != "" || metricsHandler == nil {
 		return mux
