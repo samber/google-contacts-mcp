@@ -223,6 +223,7 @@ func TestClaudePluginPackage(t *testing.T) {
 
 	var manifest struct {
 		Name        string `json:"name"`
+		DisplayName string `json:"displayName"`
 		Version     string `json:"version"`
 		Description string `json:"description"`
 		License     string `json:"license"`
@@ -237,7 +238,7 @@ func TestClaudePluginPackage(t *testing.T) {
 		t.Errorf("plugin name %q breaks the directory's name rule", manifest.Name)
 	}
 
-	if manifest.Version == "" || manifest.Description == "" || manifest.Author.Name == "" || manifest.License == "" {
+	if manifest.DisplayName == "" || manifest.Version == "" || manifest.Description == "" || manifest.Author.Name == "" || manifest.License == "" {
 		t.Errorf("version, description, author.name and license are required, got %+v", manifest)
 	}
 
