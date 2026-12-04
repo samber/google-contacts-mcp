@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -29,7 +30,9 @@ const (
 	// means the user's own address book, and the tools never send messages.
 	serverInstructions = "Manages the user's personal address book stored in Google Contacts (people they know). " +
 		"Does not send messages. Find a contact with search_contacts, then pass its resource_name (people/c123) " +
-		"to get, update, delete or group tools. Groups are Google Contacts labels."
+		"to get, update, delete or group tools. Groups are Google Contacts labels. get_contact, create_contact and " +
+		"delete_contact take lists of up to 100: send them in one call, not one call per contact. delete_contact " +
+		"only previews until you pass dry_run false."
 	// Protocol versions served (spec §5.2). The two legacy ones keep clients
 	// that open with initialize working (go-sdk PR #1345).
 	protocolVersion20260728 = "2026-07-28"
@@ -534,6 +537,28 @@ func publicError(err error) error {
 	return err
 }
 
+// publicSentinels are the contacts errors whose own text is written for the
+// assistant and shown as is.
+var publicSentinels = []error{
+	contacts.ErrConflict, contacts.ErrIncompleteAnswer, contacts.ErrSystemGroup, contacts.ErrGroupNameTaken,
+}
+
+// isPublicSentinel reports whether err is one of publicSentinels.
+func isPublicSentinel(err error) bool {
+	return slices.ContainsFunc(publicSentinels, func(s error) bool { return errors.Is(err, s) })
+}
+
+// publicSentinelText is the text of the first of publicSentinels that err is.
+func publicSentinelText(err error) string {
+	for _, s := range publicSentinels {
+		if errors.Is(err, s) {
+			return s.Error()
+		}
+	}
+
+	return msgInternal
+}
+
 // mapError turns a contacts or People error into the message the assistant
 // sees. notFound is the wording for a bare contacts.ErrNotFound. Errors whose
 // text was not built for the assistant become msgInternal, keeping the
@@ -557,12 +582,8 @@ func mapError(err error, notFound string) error {
 		return &toolError{msg: rl.Error(), rateKind: rateKindGoogle}
 	case errors.Is(err, contacts.ErrUpstreamAuth):
 		return newToolError(msgUpstreamAuth)
-	case errors.Is(err, contacts.ErrConflict):
-		return newToolError(contacts.ErrConflict.Error())
-	case errors.Is(err, contacts.ErrSystemGroup):
-		return newToolError(contacts.ErrSystemGroup.Error())
-	case errors.Is(err, contacts.ErrGroupNameTaken):
-		return newToolError(contacts.ErrGroupNameTaken.Error())
+	case isPublicSentinel(err):
+		return newToolError(publicSentinelText(err))
 	case errors.Is(err, contacts.ErrNotFound):
 		return newToolError(notFound)
 	case errors.Is(err, contacts.ErrInvalidArgument):

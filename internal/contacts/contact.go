@@ -89,11 +89,30 @@ type People interface {
 	Create(ctx context.Context, c Contact) (Contact, error)
 	Update(ctx context.Context, c Contact, fields []string) (Contact, error) // c.Etag required
 	Delete(ctx context.Context, resourceName string) error
+	// BatchGet reads the named contacts in one call. Result i answers
+	// resourceNames[i]; a contact Google cannot find has Err ErrNotFound.
+	BatchGet(ctx context.Context, resourceNames []string) ([]BatchGetResult, error)
+	// BatchCreate creates the contacts in one call and returns them as stored,
+	// in the order of cs. It relies on Google answering in request order, which
+	// its reference does not state; an answer of another length is
+	// ErrIncompleteAnswer.
+	BatchCreate(ctx context.Context, cs []Contact) ([]Contact, error)
+	// BatchDelete deletes the named contacts. The result holds one error per
+	// resource name, nil for a deleted contact. The error return is a failure
+	// of the whole call (revoked access, rate limit, unreachable Google).
+	BatchDelete(ctx context.Context, resourceNames []string) ([]error, error)
 	ListGroups(ctx context.Context) ([]Group, error)
 	CreateGroup(ctx context.Context, name string) (Group, error)
 	RenameGroup(ctx context.Context, group, name string) (Group, error)                // group: resource name or user group name
 	DeleteGroup(ctx context.Context, group string, deleteContacts bool) (Group, error) // returns the group as it was
 	ModifyMembers(ctx context.Context, group string, add, remove []string) error
+}
+
+// BatchGetResult is the answer for one resource name of People.BatchGet: the
+// contact, or the reason it could not be read.
+type BatchGetResult struct {
+	Contact Contact
+	Err     error
 }
 
 // FromPerson maps a People API person to a Contact. Single-valued fields come

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,6 +49,9 @@ const (
 	routeCreate      = "create"
 	routeUpdate      = "update"
 	routeDelete      = "delete"
+	routeBatchGet    = "batchGet"
+	routeBatchCreate = "batchCreate"
+	routeBatchDelete = "batchDelete"
 	routeListGroups  = "listGroups"
 	routeCreateGroup = "createGroup"
 	routeGetGroup    = "getGroup"
@@ -130,11 +134,14 @@ func (f *fakeGoogle) last(route string) (query string, body []byte, auth, path s
 
 // exactRoutes maps request paths served by a single route regardless of method.
 var exactRoutes = map[string]string{
-	"/token":                    routeToken,
-	"/revoke":                   routeRevoke,
-	"/v1/people:searchContacts": routeSearch,
-	"/v1/people:createContact":  routeCreate,
-	"/v1/people/me/connections": routeList,
+	"/token":                         routeToken,
+	"/revoke":                        routeRevoke,
+	"/v1/people:searchContacts":      routeSearch,
+	"/v1/people:createContact":       routeCreate,
+	"/v1/people:batchGet":            routeBatchGet,
+	"/v1/people:batchCreateContacts": routeBatchCreate,
+	"/v1/people:batchDeleteContacts": routeBatchDelete,
+	"/v1/people/me/connections":      routeList,
 }
 
 func route(r *http.Request) string {
@@ -231,8 +238,10 @@ func (f *fakeGoogle) serve(w http.ResponseWriter, r *http.Request) {
 		f.json(w, testPerson(resource, "e1"))
 	case routeCreate, routeUpdate:
 		f.servePersonWrite(w, rt, resource, body)
-	case routeDelete, routeModify:
+	case routeDelete, routeModify, routeBatchDelete:
 		f.json(w, struct{}{})
+	case routeBatchGet, routeBatchCreate:
+		f.serveBatch(w, r, rt, body)
 	case routeListGroups, routeCreateGroup, routeGetGroup, routeUpdateGroup, routeDeleteGroup:
 		f.serveGroup(w, rt, resource, body)
 	default:
@@ -298,6 +307,62 @@ func (f *fakeGoogle) servePersonWrite(w http.ResponseWriter, rt, resource string
 
 	p.Metadata = &people.PersonMetadata{Sources: []*people.Source{{Type: "CONTACT", Id: "c", Etag: "e2"}}}
 	f.json(w, p)
+}
+
+// sourceTypeContact is the source type of a contact the user owns.
+const sourceTypeContact = "CONTACT"
+
+// missingResource is the resource name the fake reports as not found in
+// batchGet and deleteContact answers.
+const missingResource = "people/missing"
+
+// serveBatch answers batchGet and batchCreateContacts.
+func (f *fakeGoogle) serveBatch(w http.ResponseWriter, r *http.Request, rt string, body []byte) {
+	if rt == routeBatchGet {
+		f.serveBatchGet(w, r)
+		return
+	}
+
+	f.serveBatchCreate(w, body)
+}
+
+// serveBatchGet answers every requested name with testPerson, except
+// missingResource, which gets a NOT_FOUND status.
+func (f *fakeGoogle) serveBatchGet(w http.ResponseWriter, r *http.Request) {
+	var resp people.GetPeopleResponse
+
+	for _, name := range r.URL.Query()["resourceNames"] {
+		if name == missingResource {
+			resp.Responses = append(resp.Responses, &people.PersonResponse{
+				RequestedResourceName: name, HttpStatusCode: http.StatusNotFound, Status: &people.Status{Code: rpcNotFound},
+			})
+
+			continue
+		}
+
+		resp.Responses = append(resp.Responses, &people.PersonResponse{RequestedResourceName: name, Person: testPerson(name, "e1")})
+	}
+
+	f.json(w, resp)
+}
+
+// serveBatchCreate echoes the posted contacts as people/new1, people/new2...
+func (f *fakeGoogle) serveBatchCreate(w http.ResponseWriter, body []byte) {
+	var req people.BatchCreateContactsRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		f.t.Errorf("decode batch create: %v", err)
+	}
+
+	var resp people.BatchCreateContactsResponse
+
+	for i, c := range req.Contacts {
+		p := *c.ContactPerson
+		p.ResourceName = "people/new" + strconv.Itoa(i+1)
+		p.Metadata = &people.PersonMetadata{Sources: []*people.Source{{Type: sourceTypeContact, Id: "c", Etag: "e2"}}}
+		resp.CreatedPeople = append(resp.CreatedPeople, &people.PersonResponse{Person: &p})
+	}
+
+	f.json(w, resp)
 }
 
 // serveCreateGroup echoes the requested group as a newly created user group.

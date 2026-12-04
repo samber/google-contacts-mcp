@@ -115,18 +115,7 @@ type ListOutput struct {
 	NextPageToken string          `json:"next_page_token,omitempty" jsonschema:"pass as page_token to get the next page; absent on the last page"`
 }
 
-// ResourceInput names one contact.
-type ResourceInput struct {
-	ResourceName string `json:"resource_name" jsonschema:"contact id, e.g. people/c123"`
-}
-
-// DeleteOutput is the delete_contact output.
-type DeleteOutput struct {
-	ResourceName string `json:"resource_name"`
-	Deleted      bool   `json:"deleted"`
-}
-
-// CreateInput is the create_contact input.
+// CreateInput is one item of the create_contact input.
 type CreateInput struct {
 	GivenName  string         `json:"given_name,omitempty"`
 	FamilyName string         `json:"family_name,omitempty"`
@@ -209,11 +198,11 @@ type ModifyMembersOutput struct {
 }
 
 // resultCount implementations feed the result_count of the tool log line:
-// contacts or groups returned, 1 for a single contact or group, 0 for delete.
+// contacts or groups returned, 1 for a single contact or group, 0 for a group
+// delete.
 func (o SearchOutput) resultCount() int      { return len(o.Contacts) }
 func (o ListOutput) resultCount() int        { return len(o.Contacts) }
 func (ContactOutput) resultCount() int       { return 1 }
-func (DeleteOutput) resultCount() int        { return 0 }
 func (DeleteGroupOutput) resultCount() int   { return 0 }
 func (o GroupsOutput) resultCount() int      { return len(o.Groups) }
 func (GroupOutput) resultCount() int         { return 1 }
@@ -259,18 +248,25 @@ func registerTools(srv *mcp.Server, deps Deps) {
 		Annotations: readOnly("List contacts"),
 	}, handle(deps, false, listContacts))
 	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "get_contact",
-		Title:       "Get contact",
-		Description: "Read one contact by resource_name (from search_contacts or list_contacts), with all its fields.",
-		Annotations: readOnly("Get contact"),
-	}, handle(deps, false, getContact))
+		Name:  "get_contact",
+		Title: "Get contacts",
+		Description: "Read up to 100 contacts by resource_name (from search_contacts or list_contacts) in one call, " +
+			"with all their fields. Returns one result per name, in order: status found with the contact, or " +
+			"not_found. Send one name for a single contact.",
+		Annotations: readOnly("Get contacts"),
+		InputSchema: batchSchema[GetContactsInput](fieldResourceNames),
+	}, handle(deps, false, getContacts(deps)))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:  "create_contact",
-		Title: "Create contact",
-		Description: "Add a new person to the user's address book. No field is required. Search first to avoid " +
-			"duplicates; when you know an e-mail, prefer upsert_contact_by_email." + writeWarning,
-		Annotations: writes("Create contact", false),
-	}, handle(deps, true, createContact))
+		Title: "Create contacts",
+		Description: "Add up to 100 new people to the user's address book in one call; send one item for a single " +
+			"person. Always creates: it never merges with an existing contact, so search first to avoid duplicates, " +
+			"and when you know an e-mail prefer upsert_contact_by_email. No field is required. Returns one result " +
+			"per item, in order, with the new contact's resource_name. If the call itself fails, search before " +
+			"retrying: the contacts may have been created." + writeWarning,
+		Annotations: writes("Create contacts", false),
+		InputSchema: batchSchema[CreateContactsInput](fieldItems),
+	}, handle(deps, true, createContacts(deps)))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:  "update_contact",
 		Title: "Update contact",
@@ -290,11 +286,13 @@ func registerTools(srv *mcp.Server, deps Deps) {
 	}, handle(deps, true, upsertContact))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:  "delete_contact",
-		Title: "Delete contact",
-		Description: "Delete one contact permanently by resource_name. The deletion reaches every device synced " +
-			"with the user's Google account." + writeWarning,
-		Annotations: writes("Delete contact", true),
-	}, handle(deps, true, deleteContact))
+		Title: "Delete contacts",
+		Description: "Delete up to 100 contacts permanently by resource_name in one call. By default (dry_run true) " +
+			"it deletes nothing and returns the contacts it would delete, so show them to the user first; send " +
+			"dry_run false to delete. The deletion reaches every device synced with the user's Google account." + writeWarning,
+		Annotations: writes("Delete contacts", true),
+		InputSchema: batchSchema[DeleteContactsInput](fieldResourceNames),
+	}, handle(deps, true, deleteContacts(deps)))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:  "list_contact_groups",
 		Title: "List contact groups",
@@ -381,26 +379,10 @@ func listContacts(ctx context.Context, p contacts.People, in ListInput) (ListOut
 	return out, nil
 }
 
-func getContact(ctx context.Context, p contacts.People, in ResourceInput) (ContactOutput, error) {
-	if err := checkResourceName(in.ResourceName); err != nil {
-		return ContactOutput{}, err
-	}
-
-	c, err := p.Get(ctx, in.ResourceName)
-	if err != nil {
-		return ContactOutput{}, err
-	}
-
-	return toOutput(c), nil
-}
-
-func createContact(ctx context.Context, p contacts.People, in CreateInput) (ContactOutput, error) {
-	groups, err := resolveGroups(ctx, p, in.Groups)
-	if err != nil {
-		return ContactOutput{}, err
-	}
-
-	c := contacts.Contact{
+// newContact maps one create_contact item, with its groups already resolved to
+// resource names, to a contact.
+func newContact(in CreateInput, groups []string) contacts.Contact {
+	return contacts.Contact{
 		GivenName:  in.GivenName,
 		FamilyName: in.FamilyName,
 		Company:    in.Company,
@@ -412,13 +394,6 @@ func createContact(ctx context.Context, p contacts.People, in CreateInput) (Cont
 		Addresses:  fromAddressValues(in.Addresses),
 		Groups:     groups,
 	}
-
-	created, err := p.Create(ctx, c)
-	if err != nil {
-		return ContactOutput{}, err
-	}
-
-	return toOutput(created), nil
 }
 
 func updateContact(ctx context.Context, p contacts.People, in UpdateInput) (ContactOutput, error) {
@@ -513,18 +488,6 @@ func applyUpdateInput(c *contacts.Contact, in UpdateInput, groups []string) []st
 	}
 
 	return fields
-}
-
-func deleteContact(ctx context.Context, p contacts.People, in ResourceInput) (DeleteOutput, error) {
-	if err := checkResourceName(in.ResourceName); err != nil {
-		return DeleteOutput{}, err
-	}
-
-	if err := p.Delete(ctx, in.ResourceName); err != nil {
-		return DeleteOutput{}, err
-	}
-
-	return DeleteOutput{ResourceName: in.ResourceName, Deleted: true}, nil
 }
 
 func listGroups(ctx context.Context, p contacts.People, _ struct{}) (GroupsOutput, error) {
@@ -657,8 +620,12 @@ func (g *groupCache) ListGroups(ctx context.Context) ([]contacts.Group, error) {
 // resolveGroups maps resource names or user-group names to resource names,
 // keeping order and dropping duplicates.
 func resolveGroups(ctx context.Context, p contacts.People, groups []string) ([]string, error) {
-	cache := &groupCache{p: p}
+	return resolveGroupsWith(ctx, &groupCache{p: p}, groups)
+}
 
+// resolveGroupsWith is resolveGroups reading the user's groups through cache,
+// so a batch resolves every item's groups with one People API call.
+func resolveGroupsWith(ctx context.Context, cache *groupCache, groups []string) ([]string, error) {
 	out := make([]string, 0, len(groups))
 	for _, g := range groups {
 		if err := checkGroup(g); err != nil {

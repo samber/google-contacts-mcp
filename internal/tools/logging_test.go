@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -72,15 +73,15 @@ func (b *syncBuffer) lines(t *testing.T, msg string) []map[string]any {
 	return out
 }
 
-// statusPeople reports a Google status on every Get, as the People client's
-// hook does in production.
+// statusPeople reports a Google status on every BatchGet, as the People
+// client's hook does in production.
 type statusPeople struct {
 	*fakePeople
 }
 
-func (s statusPeople) Get(ctx context.Context, rn string) (contacts.Contact, error) {
+func (s statusPeople) BatchGet(ctx context.Context, rns []string) ([]contacts.BatchGetResult, error) {
 	obs.RecordGoogleStatus(ctx, fakeGoogleStatus)
-	return s.fakePeople.Get(ctx, rn)
+	return s.fakePeople.BatchGet(ctx, rns)
 }
 
 type statusFactory struct{ people statusPeople }
@@ -127,7 +128,7 @@ func TestToolLog_InfoHasNoPayload(t *testing.T) {
 
 	h, buf := logHarness(t, slog.LevelInfo)
 	c := h.people.put(contacts.Contact{GivenName: testGivenName, Emails: []contacts.Typed{{Value: fakeEmail}}})
-	h.ok("get_contact", map[string]any{argResourceName: c.ResourceName}, nil)
+	h.ok("get_contact", map[string]any{argResourceNames: []string{c.ResourceName}}, nil)
 
 	rec := toolLine(t, buf, "get_contact")
 	if rec["level"] != "INFO" {
@@ -166,13 +167,13 @@ func TestToolLog_DebugHasPayload(t *testing.T) {
 
 	h, buf := logHarness(t, slog.LevelDebug)
 	c := h.people.put(contacts.Contact{GivenName: testGivenName, Emails: []contacts.Typed{{Value: fakeEmail}}})
-	h.ok("get_contact", map[string]any{argResourceName: c.ResourceName}, nil)
+	h.ok("get_contact", map[string]any{argResourceNames: []string{c.ResourceName}}, nil)
 
 	rec := toolLine(t, buf, "get_contact")
 
 	args, ok := rec["args"].(map[string]any)
-	if !ok || args[argResourceName] != c.ResourceName {
-		t.Errorf("args = %v, want resource_name %s", rec["args"], c.ResourceName)
+	if !ok || !reflect.DeepEqual(args[argResourceNames], []any{c.ResourceName}) {
+		t.Errorf("args = %v, want resource_names [%s]", rec["args"], c.ResourceName)
 	}
 
 	result, err := json.Marshal(rec["result"])
@@ -192,7 +193,7 @@ func TestToolLog_ResultCounts(t *testing.T) {
 	a := h.people.put(contacts.Contact{GivenName: testGivenName})
 	h.people.put(contacts.Contact{GivenName: "Adam"})
 	h.ok(toolSearchContacts, map[string]any{argQuery: "ad"}, nil)
-	h.ok("delete_contact", map[string]any{argResourceName: a.ResourceName}, nil)
+	h.ok("delete_contact", map[string]any{argResourceNames: []string{a.ResourceName}, argDryRun: false}, nil)
 
 	for tool, want := range map[string]float64{toolSearchContacts: 2, "delete_contact": 0} {
 		rec := toolLine(t, buf, tool)
@@ -252,8 +253,8 @@ func TestToolLog_RateLimitedAndMetrics(t *testing.T) {
 		t.Fatal("second write was not rate limited")
 	}
 
-	h.people.setErr("Get", contacts.RateLimitedError{RetryAfter: time.Second})
-	h.call("get_contact", map[string]any{argResourceName: testResourceName})
+	h.people.setErr("BatchGet", contacts.RateLimitedError{RetryAfter: time.Second})
+	h.call("get_contact", map[string]any{argResourceNames: []string{testResourceName}})
 
 	if rec := toolLine(t, buf, "get_contact"); rec[keyStatus] != "rate_limited" {
 		t.Errorf("get_contact status = %v, want rate_limited", rec[keyStatus])

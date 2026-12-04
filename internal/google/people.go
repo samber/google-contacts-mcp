@@ -37,6 +37,16 @@ const (
 	maxListPageSize = 1000
 	// maxGroupPageSize is the People API maximum for contactGroups.list.
 	maxGroupPageSize = 1000
+	// maxBatchGet, maxBatchCreate and maxBatchDelete are the People API
+	// maximums of people.getBatchGet, batchCreateContacts and
+	// batchDeleteContacts.
+	maxBatchGet    = 200
+	maxBatchCreate = 200
+	maxBatchDelete = 500
+
+	// Google RPC status codes of one batchGet answer (google.rpc.Code).
+	rpcInvalidArgument = 3
+	rpcNotFound        = 5
 
 	// defaultRetryAfter is used when Google sends 429 without Retry-After.
 	defaultRetryAfter = 30 * time.Second
@@ -65,6 +75,9 @@ const (
 	opCreate        = "create"
 	opUpdate        = "update"
 	opDelete        = "delete"
+	opBatchGet      = "batch get"
+	opBatchCreate   = "batch create"
+	opBatchDelete   = "batch delete"
 	opCreateGroup   = "create group"
 	opGetGroup      = "get group"
 	opRenameGroup   = "rename group"
@@ -215,6 +228,141 @@ func (p *peopleClient) Delete(ctx context.Context, resourceName string) error {
 	})
 
 	return mapError(opDelete, err)
+}
+
+// BatchGet reads up to maxBatchGet contacts in one call. A contact Google
+// cannot find, or refuses, is reported in its own result and does not fail the
+// call.
+func (p *peopleClient) BatchGet(ctx context.Context, resourceNames []string) ([]contacts.BatchGetResult, error) {
+	if err := checkBatchSize(opBatchGet, len(resourceNames), maxBatchGet); err != nil {
+		return nil, err
+	}
+
+	resp, err := retryRead(ctx, p, opBatchGet, func() (*people.GetPeopleResponse, error) {
+		return p.svc.People.GetBatchGet().ResourceNames(resourceNames...).PersonFields(personFields).Context(ctx).Do()
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Answers are matched by the requested name, not by position: Google
+	// states one answer per name, not their order.
+	byName := make(map[string]*people.PersonResponse, len(resp.Responses))
+	for i, r := range resp.Responses {
+		if r == nil {
+			continue
+		}
+
+		name := r.RequestedResourceName
+		if name == "" && len(resp.Responses) == len(resourceNames) {
+			name = resourceNames[i]
+		}
+
+		byName[name] = r
+	}
+
+	out := make([]contacts.BatchGetResult, len(resourceNames))
+	for i, name := range resourceNames {
+		out[i] = batchGetResult(byName[name])
+	}
+
+	return out, nil
+}
+
+// batchGetResult maps one answer of people.getBatchGet. A missing answer is
+// contacts.ErrIncompleteAnswer.
+func batchGetResult(r *people.PersonResponse) contacts.BatchGetResult {
+	switch {
+	case r == nil:
+		return contacts.BatchGetResult{Err: contacts.ErrIncompleteAnswer}
+	case r.Status != nil && r.Status.Code == rpcNotFound, r.HttpStatusCode == http.StatusNotFound:
+		return contacts.BatchGetResult{Err: contacts.ErrNotFound}
+	case r.Status != nil && r.Status.Code == rpcInvalidArgument:
+		return contacts.BatchGetResult{Err: contacts.ErrInvalidArgument}
+	case r.Status != nil && r.Status.Code != 0:
+		return contacts.BatchGetResult{Err: contacts.UpstreamStatusError{Op: opBatchGet, Status: int(r.HttpStatusCode)}}
+	case r.Person == nil:
+		return contacts.BatchGetResult{Err: contacts.ErrNotFound}
+	}
+
+	return contacts.BatchGetResult{Contact: contacts.FromPerson(r.Person)}
+}
+
+// BatchCreate creates up to maxBatchCreate contacts in one call. Google's
+// reference does not state the order of createdPeople, so this relies on it
+// matching the request, as batchGet's does; an answer of another length is
+// contacts.ErrIncompleteAnswer, since the contacts may exist anyway.
+func (p *peopleClient) BatchCreate(ctx context.Context, cs []contacts.Contact) ([]contacts.Contact, error) {
+	if err := checkBatchSize(opBatchCreate, len(cs), maxBatchCreate); err != nil {
+		return nil, err
+	}
+
+	req := &people.BatchCreateContactsRequest{ReadMask: personFields, Contacts: make([]*people.ContactToCreate, len(cs))}
+	for i, c := range cs {
+		req.Contacts[i] = &people.ContactToCreate{ContactPerson: c.ToPerson()}
+	}
+
+	resp, err := authed(ctx, p, opBatchCreate, func() (*people.BatchCreateContactsResponse, error) {
+		return p.svc.People.BatchCreateContacts(req).Context(ctx).Do()
+	})
+	if err != nil {
+		return nil, mapError(opBatchCreate, err)
+	}
+
+	if len(resp.CreatedPeople) != len(cs) {
+		return nil, fmt.Errorf("people %s: %w", opBatchCreate, contacts.ErrIncompleteAnswer)
+	}
+
+	out := make([]contacts.Contact, len(cs))
+
+	for i, r := range resp.CreatedPeople {
+		if r == nil || r.Person == nil {
+			return nil, fmt.Errorf("people %s: %w", opBatchCreate, contacts.ErrIncompleteAnswer)
+		}
+
+		out[i] = contacts.FromPerson(r.Person)
+	}
+
+	return out, nil
+}
+
+// BatchDelete deletes up to maxBatchDelete contacts. Google documents neither
+// atomicity nor what a missing contact does to the batch, so when it rejects
+// the batch as a whole (404 or 400), each contact is deleted on its own and
+// the results name the ones that failed. Other failures (revoked access, rate
+// limit, unreachable Google, 5xx) fail the call.
+func (p *peopleClient) BatchDelete(ctx context.Context, resourceNames []string) ([]error, error) {
+	if err := checkBatchSize(opBatchDelete, len(resourceNames), maxBatchDelete); err != nil {
+		return nil, err
+	}
+
+	_, err := authed(ctx, p, opBatchDelete, func() (*people.Empty, error) {
+		return p.svc.People.BatchDeleteContacts(&people.BatchDeleteContactsRequest{ResourceNames: resourceNames}).Context(ctx).Do()
+	})
+	if err == nil {
+		return make([]error, len(resourceNames)), nil
+	}
+
+	mapped := mapError(opBatchDelete, err)
+	if !errors.Is(mapped, contacts.ErrNotFound) && !errors.Is(mapped, contacts.ErrInvalidArgument) {
+		return nil, mapped
+	}
+
+	out := make([]error, len(resourceNames))
+	for i, name := range resourceNames {
+		out[i] = p.Delete(ctx, name)
+	}
+
+	return out, nil
+}
+
+// checkBatchSize refuses an empty batch or one over the People API maximum.
+func checkBatchSize(op string, n, limit int) error {
+	if n == 0 || n > limit {
+		return fmt.Errorf("people %s: %d items, want 1 to %d: %w", op, n, limit, contacts.ErrInvalidArgument)
+	}
+
+	return nil
 }
 
 // ListGroups returns every user and system contact group.
