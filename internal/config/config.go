@@ -104,8 +104,8 @@ type Config struct {
 	MetricsPassword string
 	RateLimitReads  int
 	RateLimitWrites int
-	// SiteURL is where GET / redirects; required by serve, nil (nullable)
-	// for the other commands.
+	// SiteURL is where GET / redirects; required by serve, may be nil
+	// (nullable) for the other commands.
 	SiteURL *url.URL
 	// OpenAIAppsChallenge is the domain-verification token served at
 	// /.well-known/openai-apps-challenge; empty (nullable) serves nothing.
