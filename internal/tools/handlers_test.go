@@ -75,7 +75,6 @@ const (
 	argResourceName  = "resource_name"
 	argResourceNames = "resource_names"
 	argItems         = "items"
-	argDryRun        = "dry_run"
 	argGroups        = "groups"
 	argQuery         = "query"
 	argGivenName     = "given_name"
@@ -1070,7 +1069,7 @@ func TestDeleteContact(t *testing.T) {
 
 	var out BatchOutput
 
-	h.ok("delete_contacts", map[string]any{argResourceNames: []string{c.ResourceName}, argDryRun: false}, &out)
+	h.ok("delete_contacts", map[string]any{argResourceNames: []string{c.ResourceName}}, &out)
 
 	if len(out.Results) != 1 || out.Results[0].Status != itemDeleted || out.Results[0].ResourceName != c.ResourceName {
 		t.Errorf("out = %+v", out)
@@ -1080,7 +1079,7 @@ func TestDeleteContact(t *testing.T) {
 		t.Error("contact still stored")
 	}
 
-	h.ok("delete_contacts", map[string]any{argResourceNames: []string{c.ResourceName}, argDryRun: false}, &out)
+	h.ok("delete_contacts", map[string]any{argResourceNames: []string{c.ResourceName}}, &out)
 
 	if out.Results[0].Status != itemNotFound || out.Results[0].Error != "contact not found" {
 		t.Errorf("second delete = %+v, want not_found", out.Results[0])
@@ -1473,7 +1472,7 @@ func TestResourceNames_RejectedBeforeGoogle(t *testing.T) {
 	h := newHarness(t)
 	for _, rn := range []string{"people/me", "people/c1?x=1", "people/../x"} {
 		h.fail("get_contacts", map[string]any{argResourceNames: []string{rn}}, `resource_names[0] must look like "people/c123"`)
-		h.fail("delete_contacts", map[string]any{argResourceNames: []string{testResourceName, rn}, argDryRun: false},
+		h.fail("delete_contacts", map[string]any{argResourceNames: []string{testResourceName, rn}},
 			`resource_names[1] must look like "people/c123"`)
 		h.fail("update_contact", map[string]any{argResourceName: rn, argGivenName: "X"}, `resource_name must look like "people/c123"`)
 		h.fail("modify_contact_group_members", map[string]any{argGroup: "contactGroups/abc", argAdd: []string{rn}},

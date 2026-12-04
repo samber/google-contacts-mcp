@@ -193,7 +193,7 @@ func TestToolLog_ResultCounts(t *testing.T) {
 	a := h.people.put(contacts.Contact{GivenName: testGivenName})
 	h.people.put(contacts.Contact{GivenName: "Adam"})
 	h.ok(toolSearchContacts, map[string]any{argQuery: "ad"}, nil)
-	h.ok("delete_contacts", map[string]any{argResourceNames: []string{a.ResourceName}, argDryRun: false}, nil)
+	h.ok("delete_contacts", map[string]any{argResourceNames: []string{a.ResourceName}}, nil)
 
 	for tool, want := range map[string]float64{toolSearchContacts: 2, "delete_contacts": 0} {
 		rec := toolLine(t, buf, tool)

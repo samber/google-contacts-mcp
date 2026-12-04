@@ -25,7 +25,7 @@
 | `create_contacts`              | Creates up to 100 contacts in one call (`items`): names, company, job title, notes, e-mails, phones, websites, addresses, groups.              |
 | `update_contact`               | Changes only the fields you pass. A list you pass (e-mails, phones...) replaces the existing list.                                             |
 | `upsert_contact_by_email`      | Finds a contact by e-mail and enriches it, or creates it. Fills empty fields and appends missing values; never overwrites or removes anything. |
-| `delete_contacts`              | Deletes up to 100 contacts (`resource_names`). `dry_run` defaults to true: it only lists what would be deleted.                                |
+| `delete_contacts`              | Deletes up to 100 contacts (`resource_names`).                                |
 | `list_contact_groups`          | Lists your contact groups (labels) and Google's system groups.                                                                                 |
 | `create_contact_group`         | Creates a contact group.                                                                                                                       |
 | `rename_contact_group`         | Renames one of your contact groups (`group`, `name`). System groups cannot be renamed.                                                         |

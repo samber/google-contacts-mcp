@@ -285,11 +285,9 @@ func registerTools(srv *mcp.Server, deps Deps) {
 		Annotations: writes("Upsert contact by email", false),
 	}, handle(deps, true, upsertContact))
 	mcp.AddTool(srv, &mcp.Tool{
-		Name:  "delete_contacts",
-		Title: "Delete contacts",
-		Description: "Delete up to 100 contacts permanently by resource_name in one call. By default (dry_run true) " +
-			"it deletes nothing and returns the contacts it would delete, so show them to the user first; send " +
-			"dry_run false to delete. The deletion reaches every device synced with the user's Google account." + writeWarning,
+		Name:        "delete_contacts",
+		Title:       "Delete contacts",
+		Description: "Delete up to 100 contacts permanently by resource_name in one call. The deletion reaches every device synced with the user's Google account." + writeWarning,
 		Annotations: writes("Delete contacts", true),
 		InputSchema: batchSchema[DeleteContactsInput](fieldResourceNames),
 	}, handle(deps, true, deleteContacts(deps)))
