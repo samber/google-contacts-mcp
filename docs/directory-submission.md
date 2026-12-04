@@ -1,6 +1,6 @@
 # Directory submissions
 
-The hosted instance is listed in two directories under the name **Google Contacts**. Its MCP endpoint is `https://mcp.google-contacts-mcp.samber.dev/mcp`.
+The hosted instance is listed in two directories: the OpenAI one as **Google Contacts**, the Claude one as **Contacts** (its directory refuses a Google brand name). Its MCP endpoint is `https://mcp.google-contacts-mcp.samber.dev/mcp`.
 
 - Claude: Connectors Directory, submitted at [claude.ai/directory/manage](https://claude.ai/directory/manage) as an **MCP connector**.
 - ChatGPT and Codex: Plugins Directory, submitted at [platform.openai.com/plugins](https://platform.openai.com/plugins) as a ZIP package.
