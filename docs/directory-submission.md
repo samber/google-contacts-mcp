@@ -34,7 +34,7 @@ Four of the twelve tools only read (`readOnlyHint: true`). The eight others writ
 
 1. **Google OAuth app must be verified.** In Testing mode only 100 listed test users can connect, and their grant expires after 7 days. See [self-hosting](self-hosting.md#google-cloud-setup). Reviewers and the public hit this wall first.
 2. **Reviewer account.** Both vendors need a Google account that holds sample contacts and needs no MFA prompt, SMS code or private network. Create a dedicated one. Add it to the test users until the app is verified. Enter its credentials only in the portals, never in this repository or the ZIP.
-3. **Icon.** `plugin/openai/assets/icon.png` is a copy of `site/public/web-app-manifest-512x512.png` (the website icon, rendered by `site/scripts/icons.mjs`); copy it again whenever the logo changes, then bump `version`. `TestOpenAIPluginIconMatchesSiteIcon` fails while the two files differ.
+3. **Icon.** `plugin/assets/icon.png` (shared; `make plugin-openai` stages it into the zip as `assets/icon.png`) is a copy of `site/public/web-app-manifest-512x512.png` (the website icon, rendered by `site/scripts/icons.mjs`); copy it again whenever the logo changes, then bump `version`. `TestOpenAIPluginIconMatchesSiteIcon` fails while the two files differ.
 4. **Demo video.** OpenAI asks for a recording URL that shows the test cases below.
 5. **Identity.** OpenAI requires a verified individual or business identity under the exact name it publishes. The package says `Samuel Berthe`.
 
@@ -69,7 +69,7 @@ Claude's OAuth callback is `https://claude.ai/api/mcp/auth_callback`. The server
 
 The directory lists the connector above and, separately, a plugin bundle that points at the same server. Submit the connector first, then the bundle from the same organization so the portal can pair them.
 
-The bundle is the folder `plugin/claude/`: `.claude-plugin/plugin.json`, `.mcp.json` (remote `http` server, no OAuth block: Claude discovers the authorization server from the MCP endpoint), `README.md`, `LICENSE` and `assets/icon.png`. It holds no skill, command, hook or local code.
+The bundle is the folder `plugin/claude/`: `.claude-plugin/plugin.json`, `.mcp.json` (remote `http` server, no OAuth block: Claude discovers the authorization server from the MCP endpoint), a short `README.md` (the directory blocks a README under 40 words and shows it as the listing description). No `LICENSE` or icon: the license is `"license": "MIT"` in `plugin.json`, which the directory accepts in place of a `LICENSE` file. It holds no skill, command, hook or local code.
 
 Portal steps (Submit new > Plugin bundle):
 
@@ -78,7 +78,7 @@ Portal steps (Submit new > Plugin bundle):
 3. Data handling: reads and stores personal data (contacts live, encrypted Google token until revoked or 180 days unused); sends data only to Google's People API; not intended for people under 18.
 4. Choose **GitHub push webhook** so each merge to `main` that touches `plugin/claude/` becomes a new version. Raise `version` in `plugin.json` with every change to the folder.
 
-`TestClaudePluginPackage` pins the manifest fields, the https `http` server (equal to the OpenAI package's URL), the README length, that the README names every tool, the license and the icon copy.
+`TestClaudePluginPackage` pins the manifest fields, the https `http` server (equal to the OpenAI package's URL), the README length and the manifest license.
 
 ## OpenAI plugin
 

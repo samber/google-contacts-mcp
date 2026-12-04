@@ -13,7 +13,12 @@ build:
 plugin-openai:
 	mkdir -p dist
 	rm -f dist/google-contacts-openai-plugin.zip
-	cd plugin/openai && zip -r -X ../../dist/google-contacts-openai-plugin.zip . -x '.DS_Store'
+	rm -rf dist/plugin-openai-staging
+	mkdir -p dist/plugin-openai-staging/assets
+	cp -R plugin/openai/. dist/plugin-openai-staging/
+	cp plugin/assets/icon.png dist/plugin-openai-staging/assets/icon.png
+	cd dist/plugin-openai-staging && zip -r -X ../google-contacts-openai-plugin.zip . -x '.DS_Store'
+	rm -rf dist/plugin-openai-staging
 
 test:
 	go test -race -v ./...

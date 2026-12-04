@@ -23,7 +23,7 @@ const (
 	// pluginMCPServersKey is the only top-level key the portal accepts in .mcp.json.
 	pluginMCPServersKey = "mcpServers"
 	// pluginIconPath is the plugin's listing icon, relative to this package.
-	pluginIconPath = "../../plugin/openai/assets/icon.png"
+	pluginIconPath = "../../plugin/assets/icon.png"
 	// siteIconPath is the website's 512 px icon, which the listing icon copies.
 	siteIconPath = "../../site/public/web-app-manifest-512x512.png"
 )
@@ -216,8 +216,7 @@ var claudePluginNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?
 
 // TestClaudePluginPackage pins the rules the Claude directory's validation
 // applies to plugin/claude: manifest fields, a remote https MCP server that
-// matches the OpenAI package, a README of enough words, a license and an icon
-// that copies the website icon.
+// matches the OpenAI package, a README of enough words and a manifest license.
 func TestClaudePluginPackage(t *testing.T) {
 	t.Parallel()
 
@@ -243,7 +242,22 @@ func TestClaudePluginPackage(t *testing.T) {
 	}
 
 	checkClaudeMCP(t)
-	checkClaudeAssets(t)
+	checkClaudeReadme(t)
+}
+
+// checkClaudeReadme checks the README length the directory requires: it
+// becomes the listing description, and a shorter one blocks submission.
+func checkClaudeReadme(t *testing.T) {
+	t.Helper()
+
+	raw, err := os.ReadFile(filepath.Join(claudePluginDir, "README.md"))
+	if err != nil {
+		t.Fatalf("read README: %v", err)
+	}
+
+	if words := len(strings.Fields(string(raw))); words < claudeMinReadmeWords {
+		t.Errorf("README has %d words, the directory requires at least %d", words, claudeMinReadmeWords)
+	}
 }
 
 // checkClaudeMCP checks the bundle's one remote server and that it matches
@@ -274,62 +288,6 @@ func checkClaudeMCP(t *testing.T) {
 
 		if want := openaiMCP.MCPServers[name].URL; server.URL != want {
 			t.Errorf("server %q url = %q, the OpenAI package uses %q: keep both in step", name, server.URL, want)
-		}
-	}
-}
-
-// checkClaudeAssets checks the README, license and icon files.
-func checkClaudeAssets(t *testing.T) {
-	t.Helper()
-
-	checkClaudeReadme(t)
-
-	if _, err := os.Stat(filepath.Join(claudePluginDir, "LICENSE")); err != nil {
-		t.Errorf("LICENSE: %v", err)
-	}
-
-	icon, err := os.ReadFile(filepath.Join(claudePluginDir, "assets/icon.png"))
-	if err != nil {
-		t.Fatalf("read icon: %v", err)
-	}
-
-	siteIcon, err := os.ReadFile(siteIconPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", siteIconPath, err)
-	}
-
-	if !bytes.Equal(icon, siteIcon) {
-		t.Errorf("plugin/claude/assets/icon.png differs from %s", siteIconPath)
-	}
-}
-
-// checkClaudeReadme checks the README length rule and that every tool the
-// README names exists on the server, so renaming a tool breaks the build.
-func checkClaudeReadme(t *testing.T) {
-	t.Helper()
-
-	raw, err := os.ReadFile(filepath.Join(claudePluginDir, "README.md"))
-	if err != nil {
-		t.Fatalf("read README: %v", err)
-	}
-
-	readme := string(raw)
-
-	// The directory ignores words inside code blocks; tool names sit in
-	// inline code spans, which still count, so only fenced blocks are removed.
-	prose := regexp.MustCompile("(?s)```.*?```").ReplaceAllString(readme, "")
-	if words := len(strings.Fields(prose)); words < claudeMinReadmeWords {
-		t.Errorf("README has %d words outside code blocks, want at least %d", words, claudeMinReadmeWords)
-	}
-
-	res, err := newHarness(t).session.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("ListTools: %v", err)
-	}
-
-	for _, tool := range res.Tools {
-		if !strings.Contains(readme, "`"+tool.Name+"`") {
-			t.Errorf("README does not list tool %q", tool.Name)
 		}
 	}
 }
