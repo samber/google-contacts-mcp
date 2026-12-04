@@ -69,6 +69,46 @@ func TestOpenAIPluginPackage(t *testing.T) {
 	}
 }
 
+// TestOpenAIPluginDeclaresOAuthEndpoints pins a portal rule: an OAuth block
+// without both authorizationUrl and tokenUrl is refused with "Declare both
+// authorizationUrl and tokenUrl for OAuth".
+func TestOpenAIPluginDeclaresOAuthEndpoints(t *testing.T) {
+	t.Parallel()
+
+	var cfg struct {
+		MCPServers map[string]struct {
+			Extensions struct {
+				OpenAI struct {
+					Auth struct {
+						AuthorizationURL string `json:"authorizationUrl"`
+						TokenURL         string `json:"tokenUrl"`
+					} `json:"auth"`
+				} `json:"com.openai"`
+			} `json:"extensions"`
+		} `json:"mcpServers"`
+	}
+
+	raw, err := os.ReadFile(pluginMCPPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", pluginMCPPath, err)
+	}
+
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("decode %s: %v", pluginMCPPath, err)
+	}
+
+	if len(cfg.MCPServers) == 0 {
+		t.Fatalf("%s declares no MCP server", pluginMCPPath)
+	}
+
+	for name, server := range cfg.MCPServers {
+		auth := server.Extensions.OpenAI.Auth
+		if auth.AuthorizationURL == "" || auth.TokenURL == "" {
+			t.Errorf("server %q: authorizationUrl=%q tokenUrl=%q, both must be set", name, auth.AuthorizationURL, auth.TokenURL)
+		}
+	}
+}
+
 // TestOpenAIPluginIconMatchesSiteIcon keeps the listing icon a byte-for-byte
 // copy of the website icon, so a logo change cannot ship a stale icon in the
 // package.

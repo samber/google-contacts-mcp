@@ -10,6 +10,8 @@
             "client": {
               "mode": "cimd"
             },
+            "authorizationUrl": "https://mcp.google-contacts-mcp.samber.dev/oauth/authorize",
+            "tokenUrl": "https://mcp.google-contacts-mcp.samber.dev/oauth/token",
             "baseScopes": ["contacts"]
           }
         }

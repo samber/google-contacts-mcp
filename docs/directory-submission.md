@@ -67,7 +67,7 @@ Claude's OAuth callback is `https://claude.ai/api/mcp/auth_callback`. The server
 
 ## OpenAI plugin
 
-Auth mode: CIMD. `plugin/openai/.mcp.json` sets `"client": {"mode": "cimd"}` and `"baseScopes": ["contacts"]`, with no client id and no secret. ChatGPT then uses its stable client id `https://chatgpt.com/oauth/client.json` and authenticates its token requests with `private_key_jwt`. DCR stays enabled (`--enable-dcr`, default `true`): a community report says the plugin portal can reject CIMD-only servers. Ship a package in `cimd` mode only after the server with `private_key_jwt` support is deployed; against an older server, ChatGPT's sign-in may fail.
+Auth mode: CIMD. `plugin/openai/.mcp.json` sets `"client": {"mode": "cimd"}` `"baseScopes": ["contacts"]`, and the endpoint overrides `authorizationUrl` and `tokenUrl`, copied from `/.well-known/oauth-authorization-server` (`authorization_endpoint`, `token_endpoint`). The portal rejects the CIMD block without them ("Declare both authorizationUrl and tokenUrl for OAuth"). There is no client id and no secret. Keep the two URLs in step with `--base-url`. ChatGPT then uses its stable client id `https://chatgpt.com/oauth/client.json` and authenticates its token requests with `private_key_jwt`. DCR stays enabled (`--enable-dcr`, default `true`): a community report says the plugin portal can reject CIMD-only servers. Ship a package in `cimd` mode only after the server with `private_key_jwt` support is deployed; against an older server, ChatGPT's sign-in may fail.
 
 1. Deploy with `OPENAI_APPS_CHALLENGE` unset. In the portal, create the plugin and copy its domain-verification token.
 2. Set `OPENAI_APPS_CHALLENGE=<token>`, redeploy, and check the body is exactly the token:
