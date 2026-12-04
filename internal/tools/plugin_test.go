@@ -203,6 +203,9 @@ const (
 	repoRoot = "../.."
 	// claudePluginDir is the Claude directory plugin folder, relative to this package.
 	claudePluginDir = "../../plugin/claude"
+	// claudeAuthMetadataPath is the RFC 8414 authorization server metadata
+	// path the server serves, which the bundle's authServerMetadataUrl names.
+	claudeAuthMetadataPath = "/.well-known/oauth-authorization-server"
 	// claudeMinReadmeWords is the README length the directory's validation
 	// requires (words inside code blocks excluded); shorter blocks submission.
 	claudeMinReadmeWords = 40
@@ -265,11 +268,25 @@ func checkClaudeReadme(t *testing.T) {
 func checkClaudeMCP(t *testing.T) {
 	t.Helper()
 
+	type server struct {
+		Type  string `json:"type"`
+		URL   string `json:"url"`
+		OAuth struct {
+			AuthServerMetadataURL string `json:"authServerMetadataUrl"`
+			Scopes                string `json:"scopes"`
+		} `json:"oauth"`
+		Extensions struct {
+			OpenAI struct {
+				Auth struct {
+					AuthorizationURL string   `json:"authorizationUrl"`
+					BaseScopes       []string `json:"baseScopes"`
+				} `json:"auth"`
+			} `json:"com.openai"`
+		} `json:"extensions"`
+	}
+
 	type mcpFile struct {
-		MCPServers map[string]struct {
-			Type string `json:"type"`
-			URL  string `json:"url"`
-		} `json:"mcpServers"`
+		MCPServers map[string]server `json:"mcpServers"`
 	}
 
 	var claudeMCP, openaiMCP mcpFile
@@ -286,8 +303,23 @@ func checkClaudeMCP(t *testing.T) {
 			t.Errorf("server %q: type=%q url=%q, want type http and an https URL", name, server.Type, server.URL)
 		}
 
-		if want := openaiMCP.MCPServers[name].URL; server.URL != want {
-			t.Errorf("server %q url = %q, the OpenAI package uses %q: keep both in step", name, server.URL, want)
+		other := openaiMCP.MCPServers[name]
+
+		if server.URL != other.URL {
+			t.Errorf("server %q url = %q, the OpenAI package uses %q: keep both in step", name, server.URL, other.URL)
+		}
+
+		// The OpenAI package names the authorization endpoint and the scope;
+		// Claude takes the metadata URL and the scope, which must agree.
+		openaiAuth := other.Extensions.OpenAI.Auth
+		wantMetadata := strings.TrimSuffix(openaiAuth.AuthorizationURL, "/oauth/authorize") + claudeAuthMetadataPath
+
+		if server.OAuth.AuthServerMetadataURL != wantMetadata {
+			t.Errorf("server %q authServerMetadataUrl = %q, want %q (host of the OpenAI authorizationUrl)", name, server.OAuth.AuthServerMetadataURL, wantMetadata)
+		}
+
+		if want := strings.Join(openaiAuth.BaseScopes, " "); server.OAuth.Scopes != want {
+			t.Errorf("server %q oauth.scopes = %q, the OpenAI baseScopes are %q", name, server.OAuth.Scopes, want)
 		}
 	}
 }

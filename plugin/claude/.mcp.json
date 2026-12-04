@@ -2,7 +2,11 @@
   "mcpServers": {
     "google-contacts": {
       "type": "http",
-      "url": "https://mcp.google-contacts-mcp.samber.dev/mcp"
+      "url": "https://mcp.google-contacts-mcp.samber.dev/mcp",
+      "oauth": {
+        "authServerMetadataUrl": "https://mcp.google-contacts-mcp.samber.dev/.well-known/oauth-authorization-server",
+        "scopes": "contacts"
+      }
     }
   }
 }
