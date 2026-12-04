@@ -128,9 +128,9 @@ func TestToolLog_InfoHasNoPayload(t *testing.T) {
 
 	h, buf := logHarness(t, slog.LevelInfo)
 	c := h.people.put(contacts.Contact{GivenName: testGivenName, Emails: []contacts.Typed{{Value: fakeEmail}}})
-	h.ok("get_contact", map[string]any{argResourceNames: []string{c.ResourceName}}, nil)
+	h.ok("get_contacts", map[string]any{argResourceNames: []string{c.ResourceName}}, nil)
 
-	rec := toolLine(t, buf, "get_contact")
+	rec := toolLine(t, buf, "get_contacts")
 	if rec["level"] != "INFO" {
 		t.Errorf("level = %v, want INFO", rec["level"])
 	}
@@ -167,9 +167,9 @@ func TestToolLog_DebugHasPayload(t *testing.T) {
 
 	h, buf := logHarness(t, slog.LevelDebug)
 	c := h.people.put(contacts.Contact{GivenName: testGivenName, Emails: []contacts.Typed{{Value: fakeEmail}}})
-	h.ok("get_contact", map[string]any{argResourceNames: []string{c.ResourceName}}, nil)
+	h.ok("get_contacts", map[string]any{argResourceNames: []string{c.ResourceName}}, nil)
 
-	rec := toolLine(t, buf, "get_contact")
+	rec := toolLine(t, buf, "get_contacts")
 
 	args, ok := rec["args"].(map[string]any)
 	if !ok || !reflect.DeepEqual(args[argResourceNames], []any{c.ResourceName}) {
@@ -193,9 +193,9 @@ func TestToolLog_ResultCounts(t *testing.T) {
 	a := h.people.put(contacts.Contact{GivenName: testGivenName})
 	h.people.put(contacts.Contact{GivenName: "Adam"})
 	h.ok(toolSearchContacts, map[string]any{argQuery: "ad"}, nil)
-	h.ok("delete_contact", map[string]any{argResourceNames: []string{a.ResourceName}, argDryRun: false}, nil)
+	h.ok("delete_contacts", map[string]any{argResourceNames: []string{a.ResourceName}, argDryRun: false}, nil)
 
-	for tool, want := range map[string]float64{toolSearchContacts: 2, "delete_contact": 0} {
+	for tool, want := range map[string]float64{toolSearchContacts: 2, "delete_contacts": 0} {
 		rec := toolLine(t, buf, tool)
 		if rec["result_count"] != want {
 			t.Errorf("%s result_count = %v, want %v", tool, rec["result_count"], want)
@@ -254,10 +254,10 @@ func TestToolLog_RateLimitedAndMetrics(t *testing.T) {
 	}
 
 	h.people.setErr("BatchGet", contacts.RateLimitedError{RetryAfter: time.Second})
-	h.call("get_contact", map[string]any{argResourceNames: []string{testResourceName}})
+	h.call("get_contacts", map[string]any{argResourceNames: []string{testResourceName}})
 
-	if rec := toolLine(t, buf, "get_contact"); rec[keyStatus] != "rate_limited" {
-		t.Errorf("get_contact status = %v, want rate_limited", rec[keyStatus])
+	if rec := toolLine(t, buf, "get_contacts"); rec[keyStatus] != "rate_limited" {
+		t.Errorf("get_contacts status = %v, want rate_limited", rec[keyStatus])
 	}
 
 	statuses := map[string]int{}
@@ -284,7 +284,7 @@ func TestToolLog_RateLimitedAndMetrics(t *testing.T) {
 	}{
 		{"google_contacts_mcp_tool_calls_total", map[string]string{"tool": toolCreateContactGroup, keyStatus: "ok"}, 1},
 		{"google_contacts_mcp_tool_calls_total", map[string]string{"tool": toolCreateContactGroup, keyStatus: "rate_limited"}, 1},
-		{"google_contacts_mcp_tool_calls_total", map[string]string{"tool": "get_contact", keyStatus: "rate_limited"}, 1},
+		{"google_contacts_mcp_tool_calls_total", map[string]string{"tool": "get_contacts", keyStatus: "rate_limited"}, 1},
 		{"google_contacts_mcp_rate_limited_total", map[string]string{"kind": "write"}, 1},
 		{"google_contacts_mcp_rate_limited_total", map[string]string{"kind": "google"}, 1},
 	}

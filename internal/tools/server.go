@@ -30,8 +30,8 @@ const (
 	// means the user's own address book, and the tools never send messages.
 	serverInstructions = "Manages the user's personal address book stored in Google Contacts (people they know). " +
 		"Does not send messages. Find a contact with search_contacts, then pass its resource_name (people/c123) " +
-		"to get, update, delete or group tools. Groups are Google Contacts labels. get_contact, create_contact and " +
-		"delete_contact take lists of up to 100: send them in one call, not one call per contact. delete_contact " +
+		"to get, update, delete or group tools. Groups are Google Contacts labels. get_contacts, create_contacts and " +
+		"delete_contacts take lists of up to 100: send them in one call, not one call per contact. delete_contacts " +
 		"only previews until you pass dry_run false."
 	// Protocol versions served (spec §5.2). The two legacy ones keep clients
 	// that open with initialize working (go-sdk PR #1345).

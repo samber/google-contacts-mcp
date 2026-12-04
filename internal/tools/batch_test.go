@@ -18,9 +18,9 @@ import (
 
 const (
 	// toolGetContact, toolCreateContact and toolDeleteContact are the batched tools.
-	toolGetContact    = "get_contact"
-	toolCreateContact = "create_contact"
-	toolDeleteContact = "delete_contact"
+	toolGetContact    = "get_contacts"
+	toolCreateContact = "create_contacts"
+	toolDeleteContact = "delete_contacts"
 	// testMissingResourceName is well formed and stored nowhere.
 	testMissingResourceName = "people/c999"
 	// testGivenGrace and testGivenCleo are the given names of fixture contacts.
@@ -40,7 +40,7 @@ func storedNames(h *harness, n int) []string {
 	return names
 }
 
-// itemsOf returns n create_contact items.
+// itemsOf returns n create_contacts items.
 func itemsOf(n int) []map[string]any {
 	items := make([]map[string]any, n)
 	for i := range items {
@@ -90,7 +90,7 @@ func TestGetContact_OneResultPerNameInOrder(t *testing.T) {
 	}
 }
 
-// checkGetResults checks the three results of the get_contact order test.
+// checkGetResults checks the three results of the get_contacts order test.
 func checkGetResults(t *testing.T, results []BatchItem) {
 	t.Helper()
 

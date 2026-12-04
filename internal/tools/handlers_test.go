@@ -916,7 +916,7 @@ func TestReadTools_ContentMatchesStructuredContent(t *testing.T) {
 	}{
 		{toolSearchContacts, map[string]any{argQuery: "ad"}},
 		{"list_contacts", map[string]any{}},
-		{"get_contact", map[string]any{argResourceNames: []string{c.ResourceName}}},
+		{"get_contacts", map[string]any{argResourceNames: []string{c.ResourceName}}},
 		{"list_contact_groups", map[string]any{}},
 	}
 
@@ -940,7 +940,7 @@ func TestGetContact_Touch(t *testing.T) {
 
 	var out BatchOutput
 
-	h.ok("get_contact", map[string]any{argResourceNames: []string{c.ResourceName}}, &out)
+	h.ok("get_contacts", map[string]any{argResourceNames: []string{c.ResourceName}}, &out)
 
 	if len(out.Results) != 1 || out.Results[0].Status != itemFound || out.Results[0].Contact == nil {
 		t.Fatalf("output = %+v", out)
@@ -984,7 +984,7 @@ func TestCreateContact_GroupsByName(t *testing.T) {
 
 	var out BatchOutput
 
-	h.ok("create_contact", map[string]any{argItems: []map[string]any{{
+	h.ok("create_contacts", map[string]any{argItems: []map[string]any{{
 		argGivenName: testGivenName,
 		"emails":     []map[string]string{{argValue: testEmail, argType: testTypeWork}},
 		"websites":   []map[string]string{{argValue: "https://linkedin.com/in/ada", argType: "linkedin"}},
@@ -1070,7 +1070,7 @@ func TestDeleteContact(t *testing.T) {
 
 	var out BatchOutput
 
-	h.ok("delete_contact", map[string]any{argResourceNames: []string{c.ResourceName}, argDryRun: false}, &out)
+	h.ok("delete_contacts", map[string]any{argResourceNames: []string{c.ResourceName}, argDryRun: false}, &out)
 
 	if len(out.Results) != 1 || out.Results[0].Status != itemDeleted || out.Results[0].ResourceName != c.ResourceName {
 		t.Errorf("out = %+v", out)
@@ -1080,7 +1080,7 @@ func TestDeleteContact(t *testing.T) {
 		t.Error("contact still stored")
 	}
 
-	h.ok("delete_contact", map[string]any{argResourceNames: []string{c.ResourceName}, argDryRun: false}, &out)
+	h.ok("delete_contacts", map[string]any{argResourceNames: []string{c.ResourceName}, argDryRun: false}, &out)
 
 	if out.Results[0].Status != itemNotFound || out.Results[0].Error != "contact not found" {
 		t.Errorf("second delete = %+v, want not_found", out.Results[0])
@@ -1156,10 +1156,10 @@ func TestRateLimitedToolError(t *testing.T) {
 		t.Errorf("Update calls = %d, want 1", n)
 	}
 	// Reads use their own bucket.
-	h.ok("get_contact", map[string]any{argResourceNames: []string{c.ResourceName}}, nil)
+	h.ok("get_contacts", map[string]any{argResourceNames: []string{c.ResourceName}}, nil)
 
 	h.people.setErr("BatchGet", contacts.RateLimitedError{RetryAfter: 1500 * time.Millisecond})
-	h.fail("get_contact", map[string]any{argResourceNames: []string{c.ResourceName}}, "rate limited, retry after 2s")
+	h.fail("get_contacts", map[string]any{argResourceNames: []string{c.ResourceName}}, "rate limited, retry after 2s")
 }
 
 func TestUpstreamAuthMessage(t *testing.T) {
@@ -1170,7 +1170,7 @@ func TestUpstreamAuthMessage(t *testing.T) {
 	h.fail(toolSearchContacts, map[string]any{argQuery: "a"}, "Google access was revoked; reconnect this connector")
 	h.factory.setErr(nil)
 	h.people.setErr("BatchGet", fmt.Errorf("people batch get: %w", contacts.ErrUpstreamAuth))
-	h.fail("get_contact", map[string]any{argResourceNames: []string{testResourceName}}, "Google access was revoked; reconnect this connector")
+	h.fail("get_contacts", map[string]any{argResourceNames: []string{testResourceName}}, "Google access was revoked; reconnect this connector")
 }
 
 func TestContactGroups(t *testing.T) {
@@ -1336,9 +1336,9 @@ func TestToolAnnotations(t *testing.T) {
 		t.Fatalf("ListTools: %v", err)
 	}
 
-	reads := []string{toolSearchContacts, "list_contacts", "get_contact", "list_contact_groups"}
+	reads := []string{toolSearchContacts, "list_contacts", "get_contacts", "list_contact_groups"}
 	writes := []string{
-		"create_contact", "upsert_contact_by_email",
+		"create_contacts", "upsert_contact_by_email",
 		toolCreateContactGroup, toolRenameContactGroup,
 	}
 
@@ -1415,7 +1415,7 @@ func checkWriteAnnotations(t *testing.T, got map[string]*mcp.Tool, names []strin
 // (update_contact replaces whole lists and clears fields,
 // modify_contact_group_members can remove members).
 var destructiveTools = []string{
-	"delete_contact", toolDeleteContactGroup, "update_contact", "modify_contact_group_members",
+	"delete_contacts", toolDeleteContactGroup, "update_contact", "modify_contact_group_members",
 }
 
 // checkDeleteAnnotations requires the destructive hint on every destructive tool.
@@ -1472,8 +1472,8 @@ func TestResourceNames_RejectedBeforeGoogle(t *testing.T) {
 
 	h := newHarness(t)
 	for _, rn := range []string{"people/me", "people/c1?x=1", "people/../x"} {
-		h.fail("get_contact", map[string]any{argResourceNames: []string{rn}}, `resource_names[0] must look like "people/c123"`)
-		h.fail("delete_contact", map[string]any{argResourceNames: []string{testResourceName, rn}, argDryRun: false},
+		h.fail("get_contacts", map[string]any{argResourceNames: []string{rn}}, `resource_names[0] must look like "people/c123"`)
+		h.fail("delete_contacts", map[string]any{argResourceNames: []string{testResourceName, rn}, argDryRun: false},
 			`resource_names[1] must look like "people/c123"`)
 		h.fail("update_contact", map[string]any{argResourceName: rn, argGivenName: "X"}, `resource_name must look like "people/c123"`)
 		h.fail("modify_contact_group_members", map[string]any{argGroup: "contactGroups/abc", argAdd: []string{rn}},
@@ -1488,7 +1488,7 @@ func TestResourceNames_RejectedBeforeGoogle(t *testing.T) {
 	// have happened for the others either: this one has no other item.
 	var out BatchOutput
 
-	h.ok("create_contact", map[string]any{argItems: []map[string]any{{argGivenName: "A", argGroups: []string{"contactGroups/a?b=1"}}}}, &out)
+	h.ok("create_contacts", map[string]any{argItems: []map[string]any{{argGivenName: "A", argGroups: []string{"contactGroups/a?b=1"}}}}, &out)
 
 	if len(out.Results) != 1 || out.Results[0].Status != itemFailed || out.Results[0].Error != wantGroup {
 		t.Errorf("create with a bad group = %+v, want an item error %q", out.Results, wantGroup)
