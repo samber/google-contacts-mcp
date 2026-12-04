@@ -65,6 +65,21 @@ Listing text (limits: name 100, one-liner 200, description 2,000 characters):
 
 Claude's OAuth callback is `https://claude.ai/api/mcp/auth_callback`. The server accepts any `https` redirect URI from a registered or CIMD client, so nothing to allow-list.
 
+## Claude plugin bundle
+
+The directory lists the connector above and, separately, a plugin bundle that points at the same server. Submit the connector first, then the bundle from the same organization so the portal can pair them.
+
+The bundle is the folder `plugin/claude/`: `.claude-plugin/plugin.json`, `.mcp.json` (remote `http` server, no OAuth block: Claude discovers the authorization server from the MCP endpoint), `README.md`, `LICENSE` and `assets/icon.png`. It holds no skill, command, hook or local code.
+
+Portal steps (Submit new > Plugin bundle):
+
+1. Source: repository `samber/google-contacts-mcp`, plugin path `plugin/claude`, branch `main`. The repository must be public before the listing goes live.
+2. Run `claude plugin validate ./plugin/claude`, then **Validate** in the portal. Expect a policy hold on the name: it contains the Google brand, so a reviewer reads it once. Rename `name` in `plugin.json` if the reviewer asks.
+3. Data handling: reads and stores personal data (contacts live, encrypted Google token until revoked or 180 days unused); sends data only to Google's People API; not intended for people under 18.
+4. Choose **GitHub push webhook** so each merge to `main` that touches `plugin/claude/` becomes a new version. Raise `version` in `plugin.json` with every change to the folder.
+
+`TestClaudePluginPackage` pins the manifest fields, the https `http` server (equal to the OpenAI package's URL), the README length, that the README names every tool, the license and the icon copy.
+
 ## OpenAI plugin
 
 Auth mode: CIMD. `plugin/openai/.mcp.json` sets `"client": {"mode": "cimd"}` `"baseScopes": ["contacts"]`, and the endpoint overrides `authorizationUrl` and `tokenUrl`, copied from `/.well-known/oauth-authorization-server` (`authorization_endpoint`, `token_endpoint`). The portal rejects the CIMD block without them ("Declare both authorizationUrl and tokenUrl for OAuth"). There is no client id and no secret. Keep the two URLs in step with `--base-url`. ChatGPT then uses its stable client id `https://chatgpt.com/oauth/client.json` and authenticates its token requests with `private_key_jwt`. DCR stays enabled (`--enable-dcr`, default `true`): a community report says the plugin portal can reject CIMD-only servers. Ship a package in `cimd` mode only after the server with `private_key_jwt` support is deployed; against an older server, ChatGPT's sign-in may fail.

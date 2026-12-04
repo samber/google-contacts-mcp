@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "google-contacts": {
+      "type": "http",
+      "url": "https://mcp.google-contacts-mcp.samber.dev/mcp"
+    }
+  }
+}

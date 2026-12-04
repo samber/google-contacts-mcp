@@ -31,6 +31,7 @@
   - `BatchCreate` maps `createdPeople[i]` to input `i`: Google's reference states no order. A create is never retried or replayed as single creates, because the batch may have been applied.
 - `internal/web`: HTTP mux (MCP on every method, so the bearer challenge answers any of them; OAuth via `AuthServer`), `GET /` redirect to `--site-url` (required by `serve`; `New` panics without it), `GET /.well-known/openai-apps-challenge` (only with `--openai-apps-challenge`), metrics basic auth. Renders no page.
 - `plugin/openai/`: ChatGPT/Codex plugin package (`.agent-plugin/plugin.json`, `.mcp.json`, icon); `make plugin-openai` zips it into `dist/`. `internal/tools/plugin_test.go` checks that the manifest names `.mcp.json`, that `.mcp.json` holds only `mcpServers` (`TestOpenAIPluginPackage`) and that the icon is a copy of `site/public/web-app-manifest-512x512.png` (`TestOpenAIPluginIconMatchesSiteIcon`). Submission steps for it and for the Claude connector: `docs/directory-submission.md`.
+- `plugin/claude/`: Claude directory plugin bundle (`.claude-plugin/plugin.json`, `.mcp.json`, README, LICENSE, icon), MCP server only. Raise `version` in `plugin.json` on every change to the folder: the directory publishes each new version from `main`. `TestClaudePluginPackage` pins its rules; run `claude plugin validate ./plugin/claude` too. Steps: `docs/directory-submission.md`.
 - `site/`: Astro website (landing page, privacy policy, terms of service) for the hosted instance; own gates and rules in `site/CLAUDE.md`.
 
 ## Gates
