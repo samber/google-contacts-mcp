@@ -445,6 +445,9 @@ func (c *clientTokenSource) forceRefresh() error {
 
 	tok, err := c.base.forceRefresh(rejected)
 	if err != nil {
+		// Drop the rejected token so later Token calls ask the store again.
+		c.tok = nil
+
 		return err
 	}
 

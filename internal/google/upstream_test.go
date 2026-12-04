@@ -500,6 +500,29 @@ func TestPeople401_OtherRefreshErrorKeepsUser(t *testing.T) {
 	}
 }
 
+// TestForceRefreshFailureDropsRejectedToken: Google rejected the cached,
+// unexpired access token and the grant is revoked, so the forced refresh
+// fails. The rejected token must not be handed out again.
+func TestForceRefreshFailureDropsRejectedToken(t *testing.T) {
+	t.Parallel()
+
+	env := newTestEnv(t)
+	env.fake.tokenError = oauthErrInvalidGrant
+
+	p, ok := env.people(t).(*peopleClient)
+	if !ok {
+		t.Fatal("People did not return a *peopleClient")
+	}
+
+	if err := p.tokens.forceRefresh(); !errors.Is(err, contacts.ErrUpstreamAuth) {
+		t.Fatalf("forceRefresh err = %v, want ErrUpstreamAuth", err)
+	}
+
+	if tok, err := p.tokens.Token(); !errors.Is(err, contacts.ErrUpstreamAuth) {
+		t.Errorf("Token = %+v, %v; want ErrUpstreamAuth", tok, err)
+	}
+}
+
 // TestUserAgent_OnEveryGoogleCall checks that the code exchange, a token
 // refresh, a People API call and a revoke all send the configured
 // User-Agent, the People API one included although its client library sets
