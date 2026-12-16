@@ -8,7 +8,10 @@ with the adapter's own title and message.
 <section class="card notice" aria-labelledby="page-title">
 <span class="badge" aria-hidden="true"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v9"/><path d="M12 19h.01"/></svg></span>
 <h1 id="page-title">{{.Data.Title}}</h1>
-<p class="message">{{.Data.Message}}</p>
+<p class="message">{{.Data.Message}}{{with .Data.Domain}} <strong>{{.}}</strong>{{end}}</p>
+{{- with .Data.RetryURL}}
+<p class="links"><a class="button" href="{{.}}">{{$.Data.RetryLabel}}</a></p>
+{{- end}}
 {{- with .Brand.SiteURL}}
 <p class="links"><a class="button ghost" href="{{.}}">Go to {{$.Brand.Product}}</a></p>
 {{- end}}

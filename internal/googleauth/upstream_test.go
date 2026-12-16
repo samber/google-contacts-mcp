@@ -308,7 +308,13 @@ func TestGoogleUpstream_ContactsScopeNotGranted(t *testing.T) {
 	e.google.Configure(func(b *googletest.Behavior) { b.Scope = "openid email" })
 
 	_, rec, err := e.signIn()
-	e.wantRefused(err, rec, http.StatusForbidden, "Contacts access missing", "access to Contacts is required")
+	e.wantRefused(err, rec, http.StatusForbidden, "Permission missing on Google",
+		"<strong>see, edit, download and permanently delete your contacts</strong>")
+
+	// A Pending built by hand has no authorization request to replay: no button.
+	if strings.Contains(rec.Body.String(), "Authorize on Google again") {
+		t.Errorf("page offers a retry for a sign-in with no authorization request: %s", rec.Body)
+	}
 }
 
 func TestGoogleUpstream_EmailNotVerified(t *testing.T) {
