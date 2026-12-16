@@ -35,7 +35,7 @@ Each instance is its own OAuth 2.1 authorization server toward MCP clients, buil
 - It checks the ID token's signature, issuer, audience, expiry and nonce, and requires a verified e-mail. A grant without the contacts permission or without a refresh token is refused.
 - `--allowed-domains`, when set, limits who may sign in. A Workspace account is matched by its `hd` claim. A bare e-mail domain counts only for `gmail.com` and `googlemail.com`: anyone can create a Google account on any other address.
 - A Google account seen for the first time is signed up, a known one is signed in. A new consent always replaces the stored Google tokens.
-- Refusal pages ("Google sign-in failed", "E-mail not verified", "Contacts access missing", "Account not allowed", "Something went wrong") use the authorization server's layout. A refused sign-in stores no Google token. One refused after Google's code exchange does not revoke the new Google grant: it stays until the user removes the app in their Google account.
+- Refusal pages ("Google sign-in failed", "E-mail not verified", "Permission missing on Google", "Account not allowed", "Something went wrong") use the authorization server's layout. A refused sign-in stores no Google token. One refused after Google's code exchange does not revoke the new Google grant: it stays until the user removes the app in their Google account.
 
 ## Google tokens
 
