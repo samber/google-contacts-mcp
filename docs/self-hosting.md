@@ -50,7 +50,7 @@ Flags come before positional arguments, for example `google-contacts-mcp disconn
   - A `--base-url` with a path was accepted before and now fails at startup. Give the origin alone, such as `https://contacts.example.com`. Moving to an origin changes 2 URLs. The Google redirect URI is `<base-url>/oauth/google/callback`: register the new one on your OAuth client in the Google Cloud console. The MCP URL is `<base-url>/mcp`: every user must update the connector URL in their assistant.
   - Metrics are prefixed `google_contacts_mcp_` instead of `gcmcp_`: update dashboards and alerts. `oauth_client_auth_total`, `oauth_key_set_fetches_total` and `oauth_documents_refused_total` are new (see [Metrics](#metrics)).
   - Authorization log messages start with `mcpauth:`, and Google sign-in ones with `googleauth:`, instead of `oauth:`: update alerts keyed on them.
-  - The "Contacts access missing" page has no retry link any more: the user starts again from their assistant.
+  - The "Contacts access missing" page is now "Permission missing on Google" and offers an "Authorize on Google again" button.
 
 ## Configuration
 

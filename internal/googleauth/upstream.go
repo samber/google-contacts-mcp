@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -88,12 +89,25 @@ type Pages interface {
 }
 
 // page is a refusal shown in the user's browser; Title and Message are what
-// google_error.html reads.
+// google_error.html reads. Message is template.HTML so a page can bold a word
+// with <strong>: every message is a constant written here, never built from
+// request or Google data.
 type page struct {
 	status  int
 	Title   string
-	Message string
+	Message template.HTML
+	// RetryURL, when set, adds a button that replays the client's authorization
+	// request, so the user lands on Google's consent page again.
+	RetryURL string
+	// RetryLabel is the button's text; read only when RetryURL is set.
+	RetryLabel string
+	// Domain is the refused account domain, shown after Message. It comes from
+	// the ID token, so the template escapes it like any text.
+	Domain string
 }
+
+// retryLabel names the button of a refusal the user can fix by authorizing again.
+const retryLabel = "Authorize on Google again"
 
 var (
 	pageGoogleFailed = &page{
@@ -105,10 +119,14 @@ var (
 		Message: "Your Google account e-mail address is not verified. Verify it in your Google account, then " +
 			"start again from your assistant.",
 	}
+	// pageContactsMissing is a template: contactsMissingPage copies it and sets
+	// the retry URL of the sign-in it refuses.
 	pageContactsMissing = &page{
-		status: http.StatusForbidden, Title: "Contacts access missing",
-		Message: "You did not tick the Contacts permission on Google's page, and access to Contacts is " +
-			"required for this server to work. Start again from your assistant and tick it.",
+		status: http.StatusForbidden, Title: "Permission missing on Google",
+		Message: "Google did not grant the required permission: <strong>see, edit, download and " +
+			"permanently delete your contacts</strong>. Nothing was connected. " +
+			"Authorize again and tick it on Google's page.",
+		RetryLabel: retryLabel,
 	}
 	pageInternal = &page{
 		status: http.StatusInternalServerError, Title: "Something went wrong",
@@ -116,11 +134,21 @@ var (
 	}
 )
 
+// contactsMissingPage returns pageContactsMissing with the button that replays
+// the client's authorization request of p.
+func contactsMissingPage(p *mcpauth.Pending) *page {
+	pg := *pageContactsMissing
+	pg.RetryURL = p.AuthorizeURL()
+
+	return &pg
+}
+
 // domainRefusedPage names the refused account domain.
 func domainRefusedPage(domain string) *page {
 	return &page{
 		status: http.StatusForbidden, Title: "Account not allowed",
-		Message: "Google accounts from the domain " + domain + " are not allowed on this server.",
+		Message: "Google accounts from this domain are not allowed on this server:",
+		Domain:  domain,
 	}
 }
 
@@ -204,7 +232,7 @@ func (u *Upstream) Finish(w http.ResponseWriter, r *http.Request, p *mcpauth.Pen
 		return u.refuse(w, r, pg)
 	}
 
-	if pg := u.checkGrant(ctx, tok, claims); pg != nil {
+	if pg := u.checkGrant(ctx, tok, claims, p); pg != nil {
 		return u.refuse(w, r, pg)
 	}
 
@@ -280,10 +308,10 @@ func (u *Upstream) verifyIDToken(ctx context.Context, tok *oauth2.Token, nonce s
 // checkGrant returns the page refusing a Google grant the server cannot use:
 // contacts scope not granted, account domain refused, or no refresh token.
 // It returns nil when the grant is acceptable.
-func (u *Upstream) checkGrant(ctx context.Context, tok *oauth2.Token, claims idClaims) *page {
+func (u *Upstream) checkGrant(ctx context.Context, tok *oauth2.Token, claims idClaims, p *mcpauth.Pending) *page {
 	if !grantedContacts(tok) {
 		u.log.InfoContext(ctx, "googleauth: contacts scope not granted")
-		return pageContactsMissing
+		return contactsMissingPage(p)
 	}
 
 	if domain, ok := u.domainAllowed(claims); !ok {
