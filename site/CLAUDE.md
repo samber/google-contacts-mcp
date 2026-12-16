@@ -56,5 +56,8 @@ Run `check`, `test`, `build`, `verify` before every commit that touches `site/`.
 
 ## Status
 
-- Hosting not chosen. Deploy only once the server answers on the `mcp.` host, so the connector URL in the hero works.
+- Hosting: Cloudflare Workers Builds, deploy command `npx wrangler deploy`. The site uses the `@astrojs/cloudflare` adapter (15+) with `cloudflare.config.ts` (Worker `google-contacts-mcp`, no bindings; `session: false` and `imageService: 'passthrough'` in `astro.config.mjs` keep KV and Images bindings out). Never add `wrangler.jsonc`: the adapter throws when it finds one without `cloudflare.config.ts`. The adapter needs `astro` 7.5+.
+- Build output: the adapter writes to `.cloudflare/output/v1/workers/default/assets/` (git-ignored). `scripts/copy-assets.mjs`, chained in `npm run build`, replaces `dist/` with that folder so the gates and CI keep reading `dist/`.
+- Local build in the Claude Code sandbox: set `HOME` to a writable directory (`HOME=/tmp/cfhome npm run build`); miniflare writes under `~/Library/Preferences/cloudflare`.
+- Deploy only once the server answers on the `mcp.` host, so the connector URL in the hero works.
 - The Go server still serves its own `/` and `/privacy`. Replacing them (redirect `/`, remove `/privacy`) is a separate piece of work, after this site is live.
