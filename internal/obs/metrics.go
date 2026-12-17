@@ -43,8 +43,9 @@ type Metrics struct {
 	clientAuth       *prometheus.CounterVec
 	keySetFetches    *prometheus.CounterVec
 	documentsRefused *prometheus.CounterVec
-	liveSessions     prometheus.Gauge
-	sessionsRefused  prometheus.Counter
+	inFlight         prometheus.Gauge
+	inFlightMax      prometheus.Gauge
+	inFlightRefused  prometheus.Counter
 	jobRuns          *prometheus.CounterVec
 	purged           *prometheus.CounterVec
 	googleRefreshes  *prometheus.CounterVec
@@ -105,15 +106,20 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name:      "oauth_documents_refused_total",
 			Help:      "Client ID Metadata Documents refused, by reason.",
 		}, []string{labelReason}),
-		liveSessions: prometheus.NewGauge(prometheus.GaugeOpts{
+		inFlight: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: namespace,
-			Name:      "live_sessions",
-			Help:      "MCP requests in flight now. The endpoint is stateless, so one live session is one open request.",
+			Name:      "requests_in_flight",
+			Help:      "MCP requests running now, capped by --max-in-flight-requests.",
 		}),
-		sessionsRefused: prometheus.NewCounter(prometheus.CounterOpts{
+		inFlightMax: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: namespace,
-			Name:      "sessions_refused_total",
-			Help:      "MCP requests refused with 503 because the live session cap was reached.",
+			Name:      "requests_in_flight_max",
+			Help:      "Most MCP requests served at once (--max-in-flight-requests).",
+		}),
+		inFlightRefused: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "requests_refused_total",
+			Help:      "MCP requests answered 503 because --max-in-flight-requests were already running.",
 		}),
 		jobRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
@@ -138,7 +144,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	reg.MustRegister(m.toolCalls, m.toolDuration, m.googleCalls, m.googleDuration, m.rateLimited,
 		m.grants, m.clientAuth, m.keySetFetches, m.documentsRefused,
-		m.liveSessions, m.sessionsRefused, m.jobRuns, m.purged, m.googleRefreshes, m.batchItems)
+		m.inFlight, m.inFlightMax, m.inFlightRefused, m.jobRuns, m.purged, m.googleRefreshes, m.batchItems)
 
 	return m
 }
@@ -172,31 +178,41 @@ func (m *Metrics) RateLimited(kind string) {
 	m.rateLimited.WithLabelValues(kind).Inc()
 }
 
-// SessionOpened records one more live session.
-func (m *Metrics) SessionOpened() {
+// RequestStarted records one MCP request starting.
+func (m *Metrics) RequestStarted() {
 	if m == nil {
 		return
 	}
 
-	m.liveSessions.Inc()
+	m.inFlight.Inc()
 }
 
-// SessionClosed records the end of a live session.
-func (m *Metrics) SessionClosed() {
+// RequestFinished records one admitted MCP request ending.
+func (m *Metrics) RequestFinished() {
 	if m == nil {
 		return
 	}
 
-	m.liveSessions.Dec()
+	m.inFlight.Dec()
 }
 
-// SessionRefused records one request refused at the live session cap.
-func (m *Metrics) SessionRefused() {
+// SetMaxInFlight records the configured in-flight cap, so a dashboard can
+// show saturation as requests_in_flight / requests_in_flight_max.
+func (m *Metrics) SetMaxInFlight(limit int) {
 	if m == nil {
 		return
 	}
 
-	m.sessionsRefused.Inc()
+	m.inFlightMax.Set(float64(limit))
+}
+
+// RequestRefused records one MCP request refused by the in-flight cap.
+func (m *Metrics) RequestRefused() {
+	if m == nil {
+		return
+	}
+
+	m.inFlightRefused.Inc()
 }
 
 // JobRun records one background job run; result is "ok" or "error".
