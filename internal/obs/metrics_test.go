@@ -32,6 +32,13 @@ func exercise(m *Metrics) {
 	auth.ClientAuth("document_unusable")
 	auth.KeySetFetch("stale")
 	auth.DocumentRefused("status_404")
+
+	m.SessionOpened()
+	m.SessionRefused()
+	m.JobRun("purge", "ok")
+	m.Purged("user", 2)
+	m.GoogleRefresh("revoked")
+	m.BatchItem("get_contacts", "found")
 }
 
 func TestMetrics_NoUserLabels(t *testing.T) {
@@ -51,6 +58,9 @@ func TestMetrics_NoUserLabels(t *testing.T) {
 
 	allowed := map[string]bool{
 		"tool": true, "status": true, "method": true, "code": true, "kind": true, "result": true, "reason": true,
+		// task names a background job; "job" is avoided because Prometheus
+		// adds its own job label at scrape time.
+		"task": true,
 	}
 
 	for _, f := range families {
@@ -181,5 +191,40 @@ func TestCallRecorder(t *testing.T) {
 
 	if got := status(); got != 429 {
 		t.Fatalf("status = %d, want the last one, 429", got)
+	}
+}
+
+// TestMetrics_SessionsJobsRefreshesAndBatchItems covers the gauge and the
+// counters added beside the tool and Google metrics.
+func TestMetrics_SessionsJobsRefreshesAndBatchItems(t *testing.T) {
+	t.Parallel()
+
+	m := NewMetrics(prometheus.NewRegistry())
+	exercise(m)
+	m.SessionOpened()
+	m.SessionClosed()
+	m.Purged("client", 0)
+	m.Purged("client", -3)
+
+	checks := map[string]float64{
+		"live sessions":       testutil.ToFloat64(m.liveSessions),
+		"sessions refused":    testutil.ToFloat64(m.sessionsRefused),
+		"job runs":            testutil.ToFloat64(m.jobRuns.WithLabelValues("purge", "ok")),
+		"purged users":        testutil.ToFloat64(m.purged.WithLabelValues("user")),
+		"purged clients":      testutil.ToFloat64(m.purged.WithLabelValues("client")),
+		"refresh revoked":     testutil.ToFloat64(m.googleRefreshes.WithLabelValues("revoked")),
+		"batch items found":   testutil.ToFloat64(m.batchItems.WithLabelValues("get_contacts", "found")),
+		"batch items missing": testutil.ToFloat64(m.batchItems.WithLabelValues("get_contacts", "not_found")),
+	}
+
+	want := map[string]float64{
+		"live sessions": 1, "sessions refused": 1, "job runs": 1, "purged users": 2,
+		"purged clients": 0, "refresh revoked": 1, "batch items found": 1, "batch items missing": 0,
+	}
+
+	for name, got := range checks {
+		if got != want[name] {
+			t.Errorf("%s = %v, want %v", name, got, want[name])
+		}
 	}
 }

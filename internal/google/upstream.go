@@ -84,6 +84,9 @@ type UpstreamConfig struct {
 	PeopleBaseURL, RevokeURL            string
 	// OnPeopleCall observes every People API call; nil disables it.
 	OnPeopleCall CallHook
+	// OnRefresh observes every Google token refresh with its result (the
+	// Refresh* constants); nil disables it.
+	OnRefresh func(result string)
 	// UserAgent is sent on every call to Google: the binary and its version
 	// ("google-contacts-mcp/v1.2.3"), never a user. Empty keeps Go's default.
 	UserAgent string
@@ -130,6 +133,8 @@ type Upstream struct {
 	st        *store.Store
 	http      *http.Client
 	onCall    CallHook
+	// onRefresh is nullable: nil reports no refresh result.
+	onRefresh func(result string)
 	log       *slog.Logger
 
 	// refreshes allows one in-flight refresh per user id.
@@ -194,6 +199,7 @@ func NewUpstream(cfg UpstreamConfig, st *store.Store, httpClient *http.Client) *
 		st:        st,
 		http:      httpClient,
 		onCall:    cfg.OnPeopleCall,
+		onRefresh: cfg.OnRefresh,
 		log:       cfg.Logger,
 		draining:  cfg.Draining,
 	}
@@ -405,6 +411,7 @@ func (u *Upstream) refreshOnce(ctx context.Context, userID, rejected string) (to
 	// Once the stop has started, no token refresh starts: a refresh still
 	// running then began before it and ends within refreshTimeout.
 	if u.isDraining() {
+		u.noteRefresh(RefreshShuttingDown)
 		return nil, true, ErrShuttingDown
 	}
 
@@ -412,12 +419,15 @@ func (u *Upstream) refreshOnce(ctx context.Context, userID, rejected string) (to
 	if err != nil {
 		var re *oauth2.RetrieveError
 		if !errors.As(err, &re) || re.ErrorCode != oauthErrInvalidGrant {
+			u.noteRefresh(RefreshError)
 			return nil, true, fmt.Errorf("google token refresh: %w", sanitizeTokenError(err))
 		}
 		// The user revoked access or the grant expired: forget them so the
 		// MCP client restarts the OAuth flow (spec §7), unless a new consent
 		// replaced the failing grant meanwhile.
 		deleted, delErr := u.st.DeleteUserIfRefresh(ctx, userID, stored.RefreshToken)
+		u.noteRefresh(RefreshRevoked)
+
 		if delErr != nil {
 			return nil, true, errors.Join(contacts.ErrUpstreamAuth, delErr)
 		}
@@ -440,10 +450,32 @@ func (u *Upstream) refreshOnce(ctx context.Context, userID, rejected string) (to
 		RefreshToken: fresh.RefreshToken, AccessToken: fresh.AccessToken, Expiry: fresh.Expiry,
 	})
 	if err != nil {
+		u.noteRefresh(RefreshError)
 		return nil, true, err
 	}
 
+	u.noteRefresh(RefreshOK)
+
 	return fresh, saved, nil
+}
+
+// Results of a token refresh, as OnRefresh reports them.
+const (
+	// RefreshOK: Google issued a new access token.
+	RefreshOK = "ok"
+	// RefreshRevoked: Google rejected the grant (revoked or expired).
+	RefreshRevoked = "revoked"
+	// RefreshError: any other failure of the refresh.
+	RefreshError = "error"
+	// RefreshShuttingDown: refused because the server is stopping.
+	RefreshShuttingDown = "shutting_down"
+)
+
+// noteRefresh reports a refresh result to the OnRefresh hook, if any.
+func (u *Upstream) noteRefresh(result string) {
+	if u.onRefresh != nil {
+		u.onRefresh(result)
+	}
 }
 
 // sanitizeTokenError drops the token endpoint's response body, which
