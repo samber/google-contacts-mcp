@@ -101,6 +101,10 @@ func TestLoad_Defaults(t *testing.T) {
 		t.Errorf("RateLimitWrites = %d", cfg.RateLimitWrites)
 	}
 
+	if cfg.MaxInFlightRequests != 1000 {
+		t.Errorf("MaxInFlightRequests = %d, want 1000", cfg.MaxInFlightRequests)
+	}
+
 	if len(cfg.AllowedDomains) != 0 {
 		t.Errorf("AllowedDomains = %v, want empty", cfg.AllowedDomains)
 	}
@@ -510,6 +514,8 @@ func TestLoad_InvalidValues(t *testing.T) {
 		"log level":          withArgs("--log-level=verbose"),
 		"zero reads":         withArgs("--rate-limit-reads=0"),
 		"negative writes":    withArgs("--rate-limit-writes=-1"),
+		"zero in flight":     withArgs("--max-in-flight-requests=0"),
+		"negative in flight": withArgs("--max-in-flight-requests=-1"),
 		"metrics path slash": withArgs("--metrics-path=metrics"),
 	}
 	for name, args := range cases {

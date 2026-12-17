@@ -39,6 +39,8 @@ const (
 	defaultRateLimitReads = 120
 	// defaultRateLimitWrites is per user per minute; lower than reads since writes cost more Google quota.
 	defaultRateLimitWrites = 30
+	// defaultMaxInFlightRequests bounds the MCP requests running at once: each holds a goroutine and may hold Google calls, and one instance serves every user. 1000 stays far above normal traffic (tool calls last a few seconds).
+	defaultMaxInFlightRequests = 1000
 	// minMetricsPasswordLen resists online brute force on the basic-auth metrics endpoint.
 	minMetricsPasswordLen = 16
 
@@ -69,6 +71,7 @@ const (
 	flagMetricsPasswordFile = "metrics-password-file"
 	flagRateLimitReads      = "rate-limit-reads"
 	flagRateLimitWrites     = "rate-limit-writes"
+	flagMaxInFlightRequests = "max-in-flight-requests"
 	flagSiteURL             = "site-url"
 	flagOpenAIAppsChallenge = "openai-apps-challenge"
 )
@@ -104,6 +107,8 @@ type Config struct {
 	MetricsPassword string
 	RateLimitReads  int
 	RateLimitWrites int
+	// MaxInFlightRequests caps the MCP requests running at once.
+	MaxInFlightRequests int
 	// SiteURL is where GET / redirects; required by serve, may be nil
 	// (nullable) for the other commands.
 	SiteURL *url.URL
@@ -164,6 +169,7 @@ func (c Config) logAttrs() []slog.Attr {
 		slog.String("metrics_password", redacted),
 		slog.Int("rate_limit_reads", c.RateLimitReads),
 		slog.Int("rate_limit_writes", c.RateLimitWrites),
+		slog.Int("max_in_flight_requests", c.MaxInFlightRequests),
 		slog.String("site_url", printedURL(c.SiteURL)),
 		slog.String("openai_apps_challenge", c.OpenAIAppsChallenge),
 		// A count only: an argument can be a user's e-mail address.
@@ -193,7 +199,7 @@ type raw struct {
 	metricsPassword, metricsPasswordFile                              string
 	siteURL, openAIAppsChallenge                                      string
 	enableDCR, metrics                                                bool
-	rateLimitReads, rateLimitWrites                                   int
+	rateLimitReads, rateLimitWrites, maxInFlightRequests              int
 }
 
 // newFlagSet registers every flag with its default taken from the env var when
@@ -257,6 +263,7 @@ func newFlagSet(getenv func(string) string, r *raw) (*flag.FlagSet, error) {
 	str(&r.metricsPasswordFile, flagMetricsPasswordFile, "", "file holding the metrics basic-auth password")
 	integer(&r.rateLimitReads, flagRateLimitReads, defaultRateLimitReads, "per-user reads per minute")
 	integer(&r.rateLimitWrites, flagRateLimitWrites, defaultRateLimitWrites, "per-user writes per minute")
+	integer(&r.maxInFlightRequests, flagMaxInFlightRequests, defaultMaxInFlightRequests, "MCP requests running at once across all users")
 	str(&r.siteURL, flagSiteURL, "", "website URL that GET / redirects to (required)")
 	str(&r.openAIAppsChallenge, flagOpenAIAppsChallenge, "", "OpenAI domain-verification token served at /.well-known/openai-apps-challenge (empty: 404)")
 
@@ -355,19 +362,20 @@ func Load(cmd string, args []string, getenv func(string) string) (Config, error)
 	}
 
 	cfg := Config{
-		Listen:             r.listen,
-		DBPath:             r.dbPath,
-		GoogleClientID:     strings.TrimSpace(r.googleClientID),
-		GoogleClientSecret: strings.TrimSpace(getenv(envGoogleClientSecret)),
-		EncryptionKeys:     strings.TrimSpace(getenv(envEncryptionKeys)),
-		AllowedDomains:     parseDomains(r.allowedDomains),
-		EnableDCR:          r.enableDCR,
-		Metrics:            r.metrics,
-		MetricsPath:        r.metricsPath,
-		MetricsListen:      r.metricsListen,
-		MetricsUser:        r.metricsUser,
-		RateLimitReads:     r.rateLimitReads,
-		RateLimitWrites:    r.rateLimitWrites,
+		Listen:              r.listen,
+		DBPath:              r.dbPath,
+		GoogleClientID:      strings.TrimSpace(r.googleClientID),
+		GoogleClientSecret:  strings.TrimSpace(getenv(envGoogleClientSecret)),
+		EncryptionKeys:      strings.TrimSpace(getenv(envEncryptionKeys)),
+		AllowedDomains:      parseDomains(r.allowedDomains),
+		EnableDCR:           r.enableDCR,
+		Metrics:             r.metrics,
+		MetricsPath:         r.metricsPath,
+		MetricsListen:       r.metricsListen,
+		MetricsUser:         r.metricsUser,
+		RateLimitReads:      r.rateLimitReads,
+		RateLimitWrites:     r.rateLimitWrites,
+		MaxInFlightRequests: r.maxInFlightRequests,
 		// Surrounding whitespace, such as a newline from a secret file, is cut.
 		OpenAIAppsChallenge: strings.TrimSpace(r.openAIAppsChallenge),
 		Args:                fs.Args(),
@@ -470,6 +478,10 @@ func validateRates(cfg Config) []error {
 
 	if cfg.RateLimitWrites <= 0 {
 		errs = append(errs, fmt.Errorf("--%s must be positive, got %d", flagRateLimitWrites, cfg.RateLimitWrites))
+	}
+
+	if cfg.MaxInFlightRequests <= 0 {
+		errs = append(errs, fmt.Errorf("--%s must be positive, got %d", flagMaxInFlightRequests, cfg.MaxInFlightRequests))
 	}
 
 	return errs
