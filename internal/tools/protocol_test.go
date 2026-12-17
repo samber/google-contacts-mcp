@@ -121,7 +121,15 @@ func TestNoBearer_401WithResourceMetadata(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	for _, authz := range []string{"", "Bearer wrong"} {
+	// RFC 6750 section 3.1: a request without credentials gets a bare challenge;
+	// one that presents a token the verifier refuses also carries error="invalid_token",
+	// which tells clients to refresh or restart the sign-in.
+	for _, c := range []struct{ authz, want string }{
+		{"", `Bearer resource_metadata="` + testMetadataURL + `"`},
+		{"Bearer wrong", `Bearer error="invalid_token", resource_metadata="` + testMetadataURL + `"`},
+	} {
+		authz, want := c.authz, c.want
+
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.srv.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 		if err != nil {
 			t.Fatal(err)
@@ -146,7 +154,6 @@ func TestNoBearer_401WithResourceMetadata(t *testing.T) {
 			t.Errorf("%q: status = %d, want 401", authz, resp.StatusCode)
 		}
 
-		want := `Bearer resource_metadata="` + testMetadataURL + `"`
 		if got := resp.Header.Get("WWW-Authenticate"); got != want {
 			t.Errorf("%q: WWW-Authenticate = %q, want %q", authz, got, want)
 		}
