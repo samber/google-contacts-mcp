@@ -33,8 +33,8 @@ func exercise(m *Metrics) {
 	auth.KeySetFetch("stale")
 	auth.DocumentRefused("status_404")
 
-	m.SessionOpened()
-	m.SessionRefused()
+	m.RequestStarted()
+	m.RequestRefused()
 	m.JobRun("purge", "ok")
 	m.Purged("user", 2)
 	m.GoogleRefresh("revoked")
@@ -201,14 +201,17 @@ func TestMetrics_SessionsJobsRefreshesAndBatchItems(t *testing.T) {
 
 	m := NewMetrics(prometheus.NewRegistry())
 	exercise(m)
-	m.SessionOpened()
-	m.SessionClosed()
+	m.RequestStarted()
+	m.RequestStarted()
+	m.RequestFinished()
+	m.SetMaxInFlight(1000)
 	m.Purged("client", 0)
 	m.Purged("client", -3)
 
 	checks := map[string]float64{
-		"live sessions":       testutil.ToFloat64(m.liveSessions),
-		"sessions refused":    testutil.ToFloat64(m.sessionsRefused),
+		"requests in flight":  testutil.ToFloat64(m.inFlight),
+		"in flight max":       testutil.ToFloat64(m.inFlightMax),
+		"requests refused":    testutil.ToFloat64(m.inFlightRefused),
 		"job runs":            testutil.ToFloat64(m.jobRuns.WithLabelValues("purge", "ok")),
 		"purged users":        testutil.ToFloat64(m.purged.WithLabelValues("user")),
 		"purged clients":      testutil.ToFloat64(m.purged.WithLabelValues("client")),
@@ -218,7 +221,7 @@ func TestMetrics_SessionsJobsRefreshesAndBatchItems(t *testing.T) {
 	}
 
 	want := map[string]float64{
-		"live sessions": 1, "sessions refused": 1, "job runs": 1, "purged users": 2,
+		"requests in flight": 2, "in flight max": 1000, "requests refused": 1, "job runs": 1, "purged users": 2,
 		"purged clients": 0, "refresh revoked": 1, "batch items found": 1, "batch items missing": 0,
 	}
 

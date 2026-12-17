@@ -84,6 +84,7 @@ func runServe(ctx context.Context, cfg config.Config, stdout io.Writer) (err err
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	metrics := obs.NewMetrics(reg)
+	metrics.SetMaxInFlight(cfg.MaxInFlightRequests)
 
 	var metricsHandler http.Handler
 	if cfg.Metrics {
@@ -248,6 +249,7 @@ func newApp(d appDeps) (*app, error) {
 		People:              up,
 		Store:               d.st,
 		Limiter:             lim,
+		MaxInFlightRequests: d.cfg.MaxInFlightRequests,
 		Verifier:            authSrv.Verifier(),
 		ResourceMetadataURL: authSrv.ResourceMetadataURL(),
 		Version:             appVersion(),

@@ -12,18 +12,18 @@ import (
 )
 
 const (
-	metricLive    = "google_contacts_mcp_live_sessions"
-	metricRefused = "google_contacts_mcp_sessions_refused_total"
+	metricInFlight = "google_contacts_mcp_requests_in_flight"
+	metricRefused  = "google_contacts_mcp_requests_refused_total"
 )
 
-func TestLimitLive_RefusesOverCapAndFreesSlots(t *testing.T) {
+func TestLimitInFlight_RefusesOverCapAndFreesSlots(t *testing.T) {
 	t.Parallel()
 
 	reg := prometheus.NewRegistry()
 	m := obs.NewMetrics(reg)
 	entered, release := make(chan struct{}), make(chan struct{})
 
-	h := limitLive(1, m, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := limitInFlight(1, m, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		entered <- struct{}{}
 
 		<-release
@@ -48,19 +48,19 @@ func TestLimitLive_RefusesOverCapAndFreesSlots(t *testing.T) {
 		t.Fatalf("over cap: code %d, Retry-After %q", second.Code, second.Header().Get("Retry-After"))
 	}
 
-	if got := scalar(t, reg, metricLive); got != 1 {
-		t.Errorf("live_sessions while one runs = %v, want 1", got)
+	if got := scalar(t, reg, metricInFlight); got != 1 {
+		t.Errorf("requests_in_flight while one runs = %v, want 1", got)
 	}
 
 	if got := scalar(t, reg, metricRefused); got != 1 {
-		t.Errorf("sessions_refused_total = %v, want 1", got)
+		t.Errorf("requests_refused_total = %v, want 1", got)
 	}
 
 	close(release)
 	<-done
 
-	if got := scalar(t, reg, metricLive); got != 0 {
-		t.Errorf("live_sessions after the end = %v, want 0", got)
+	if got := scalar(t, reg, metricInFlight); got != 0 {
+		t.Errorf("requests_in_flight after the end = %v, want 0", got)
 	}
 }
 
@@ -103,10 +103,10 @@ func TestFinishCall_CountsBatchItemsByStatus(t *testing.T) {
 	}
 }
 
-func TestLimitLive_NilMetrics(t *testing.T) {
+func TestLimitInFlight_NilMetrics(t *testing.T) {
 	t.Parallel()
 
-	h := limitLive(1, nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	h := limitInFlight(1, nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, mcpRequest(t))
