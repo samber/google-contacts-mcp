@@ -206,9 +206,13 @@ func NewHandler(deps Deps) http.Handler {
 		Logger:    deps.logger(),
 	})
 
-	return auth.RequireBearerToken(deps.Verifier, &auth.RequireBearerTokenOptions{
+	bearer := auth.RequireBearerToken(deps.Verifier, &auth.RequireBearerTokenOptions{
 		ResourceMetadataURL: deps.ResourceMetadataURL,
 	})(withRequestContext(h))
+
+	// Outermost, so a flood of unauthenticated requests counts against the
+	// cap too.
+	return limitLive(maxLiveSessions, deps.Metrics, bearer)
 }
 
 // requestCtxKey is the context key holding the HTTP request context of a call.
@@ -453,6 +457,12 @@ func (d Deps) finishCall(ctx context.Context, rec callRecord) {
 
 	log.LogAttrs(ctx, slog.LevelInfo, msgToolCallLog, attrs...)
 	d.Metrics.ToolCall(rec.tool, status, rec.duration)
+
+	if out, ok := rec.out.(BatchOutput); ok {
+		for _, it := range out.Results {
+			d.Metrics.BatchItem(rec.tool, it.Status)
+		}
+	}
 }
 
 // failureAttrs are the attributes of a failed call's cause line: the tool,
