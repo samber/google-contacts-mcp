@@ -27,6 +27,7 @@ const (
 	labelKind   = "kind"
 	labelResult = "result"
 	labelReason = "reason"
+	labelJob    = "task"
 )
 
 // Metrics records tool calls, Google API calls, rate-limit rejections and
@@ -42,6 +43,12 @@ type Metrics struct {
 	clientAuth       *prometheus.CounterVec
 	keySetFetches    *prometheus.CounterVec
 	documentsRefused *prometheus.CounterVec
+	liveSessions     prometheus.Gauge
+	sessionsRefused  prometheus.Counter
+	jobRuns          *prometheus.CounterVec
+	purged           *prometheus.CounterVec
+	googleRefreshes  *prometheus.CounterVec
+	batchItems       *prometheus.CounterVec
 }
 
 // NewMetrics creates the metrics and registers them on reg. It panics when a
@@ -98,9 +105,40 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name:      "oauth_documents_refused_total",
 			Help:      "Client ID Metadata Documents refused, by reason.",
 		}, []string{labelReason}),
+		liveSessions: prometheus.NewGauge(prometheus.GaugeOpts{
+			Namespace: namespace,
+			Name:      "live_sessions",
+			Help:      "MCP requests in flight now. The endpoint is stateless, so one live session is one open request.",
+		}),
+		sessionsRefused: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "sessions_refused_total",
+			Help:      "MCP requests refused with 503 because the live session cap was reached.",
+		}),
+		jobRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "job_runs_total",
+			Help:      "Background job runs by task (flush, cleanup, purge) and result (ok, error).",
+		}, []string{labelJob, labelResult}),
+		purged: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "purged_total",
+			Help:      "Rows removed by the inactivity purge, by kind (user, client).",
+		}, []string{labelKind}),
+		googleRefreshes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "google_token_refreshes_total",
+			Help:      "Google access token refreshes by result (ok, revoked, error, shutting_down).",
+		}, []string{labelResult}),
+		batchItems: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "batch_items_total",
+			Help:      "Items of batched tool calls by tool and item status (found, created, deleted, not_found, error).",
+		}, []string{labelTool, labelStatus}),
 	}
 	reg.MustRegister(m.toolCalls, m.toolDuration, m.googleCalls, m.googleDuration, m.rateLimited,
-		m.grants, m.clientAuth, m.keySetFetches, m.documentsRefused)
+		m.grants, m.clientAuth, m.keySetFetches, m.documentsRefused,
+		m.liveSessions, m.sessionsRefused, m.jobRuns, m.purged, m.googleRefreshes, m.batchItems)
 
 	return m
 }
@@ -132,6 +170,69 @@ func (m *Metrics) RateLimited(kind string) {
 	}
 
 	m.rateLimited.WithLabelValues(kind).Inc()
+}
+
+// SessionOpened records one more live session.
+func (m *Metrics) SessionOpened() {
+	if m == nil {
+		return
+	}
+
+	m.liveSessions.Inc()
+}
+
+// SessionClosed records the end of a live session.
+func (m *Metrics) SessionClosed() {
+	if m == nil {
+		return
+	}
+
+	m.liveSessions.Dec()
+}
+
+// SessionRefused records one request refused at the live session cap.
+func (m *Metrics) SessionRefused() {
+	if m == nil {
+		return
+	}
+
+	m.sessionsRefused.Inc()
+}
+
+// JobRun records one background job run; result is "ok" or "error".
+func (m *Metrics) JobRun(job, result string) {
+	if m == nil {
+		return
+	}
+
+	m.jobRuns.WithLabelValues(job, result).Inc()
+}
+
+// Purged records n rows of the given kind removed by the purge.
+func (m *Metrics) Purged(kind string, n int) {
+	if m == nil || n <= 0 {
+		return
+	}
+
+	m.purged.WithLabelValues(kind).Add(float64(n))
+}
+
+// GoogleRefresh records one Google token refresh by result.
+func (m *Metrics) GoogleRefresh(result string) {
+	if m == nil {
+		return
+	}
+
+	m.googleRefreshes.WithLabelValues(result).Inc()
+}
+
+// BatchItem records the status of one item of a batched tool call.
+func (m *Metrics) BatchItem(tool, status string) {
+	if m == nil {
+		return
+	}
+
+	m.batchItems.WithLabelValues(tool, status).Inc()
 }
 
 // Auth returns the recorder the shared authorization server reports to,

@@ -44,6 +44,33 @@ type AuthRows interface {
 	PurgeUnusedClients(ctx context.Context, usedBefore, neverUsedBefore time.Time) (int, error)
 }
 
+// Job names and results of the job_runs metric.
+const (
+	jobFlush   = "flush"
+	jobCleanup = "cleanup"
+	jobPurge   = "purge"
+
+	resultOK    = "ok"
+	resultError = "error"
+
+	// kindUser and kindClient label what the purge removed.
+	kindUser   = "user"
+	kindClient = "client"
+)
+
+// Recorder receives the job metrics; *obs.Metrics implements it, and so does
+// a nil one.
+type Recorder interface {
+	JobRun(job, result string)
+	Purged(kind string, n int)
+}
+
+// noRecorder drops every metric.
+type noRecorder struct{}
+
+func (noRecorder) JobRun(string, string) {}
+func (noRecorder) Purged(string, int)    {}
+
 // Run performs the cleanup and the purge once, then every job on its
 // interval, until ctx is done. The first pass runs at start so frequent
 // restarts never skip the daily purge. The last_seen_at flush has no first
@@ -51,8 +78,17 @@ type AuthRows interface {
 // so a flush and a purge never overlap. now is the clock; time.Now in
 // production.
 func Run(ctx context.Context, st *store.Store, auth AuthRows, rv Revoker, now func() time.Time) {
-	cleanup(ctx, auth, now)
-	purge(ctx, st, auth, rv, now)
+	RunWithMetrics(ctx, st, auth, rv, now, nil)
+}
+
+// RunWithMetrics is Run reporting every job run to rec; nil reports nothing.
+func RunWithMetrics(ctx context.Context, st *store.Store, auth AuthRows, rv Revoker, now func() time.Time, rec Recorder) {
+	if rec == nil {
+		rec = noRecorder{}
+	}
+
+	runCleanup(ctx, auth, now, rec)
+	purge(ctx, st, auth, rv, now, rec)
 
 	flush := time.NewTicker(touchFlushInterval)
 	defer flush.Stop()
@@ -68,27 +104,50 @@ func Run(ctx context.Context, st *store.Store, auth AuthRows, rv Revoker, now fu
 		case <-ctx.Done():
 			return
 		case <-flush.C:
-			flushTouches(ctx, st)
+			flushTouches(ctx, st, rec)
 		case <-hourly.C:
-			cleanup(ctx, auth, now)
+			runCleanup(ctx, auth, now, rec)
 		case <-daily.C:
-			purge(ctx, st, auth, rv, now)
+			purge(ctx, st, auth, rv, now, rec)
 		}
 	}
 }
 
 // flushTouches writes the pending last_seen_at updates. A failure keeps them
 // pending for the next tick and for the flush in Store.Close.
-func flushTouches(ctx context.Context, st *store.Store) {
+func flushTouches(ctx context.Context, st *store.Store, rec Recorder) {
 	if err := st.FlushTouches(ctx); err != nil {
 		logError(ctx, "jobs: flush last seen", err)
+		recordRun(ctx, rec, jobFlush, err)
+
+		return
+	}
+
+	recordRun(ctx, rec, jobFlush, nil)
+}
+
+// recordRun reports one job run. A run that shutdown canceled is not a
+// failure, so it is not counted.
+func recordRun(ctx context.Context, rec Recorder, job string, err error) {
+	switch {
+	case err == nil:
+		rec.JobRun(job, resultOK)
+	case ctx.Err() == nil:
+		rec.JobRun(job, resultError)
 	}
 }
 
 // cleanup deletes the authorization server's expired tokens, sign-ins in
 // progress and client assertion ids.
 func cleanup(ctx context.Context, auth AuthRows, now func() time.Time) {
+	runCleanup(ctx, auth, now, noRecorder{})
+}
+
+// runCleanup is cleanup reporting its run to rec.
+func runCleanup(ctx context.Context, auth AuthRows, now func() time.Time, rec Recorder) {
 	n, err := auth.DeleteExpired(ctx, now())
+	recordRun(ctx, rec, jobCleanup, err)
+
 	if err != nil {
 		logError(ctx, "jobs: delete expired rows", err)
 		return
@@ -98,12 +157,12 @@ func cleanup(ctx context.Context, auth AuthRows, now func() time.Time) {
 }
 
 // purge deletes users and clients unused for inactivityWindow.
-func purge(ctx context.Context, st *store.Store, auth AuthRows, rv Revoker, now func() time.Time) {
+func purge(ctx context.Context, st *store.Store, auth AuthRows, rv Revoker, now func() time.Time, rec Recorder) {
 	cutoff := now().Add(-inactivityWindow)
 
-	users, err := st.InactiveUsers(ctx, cutoff)
-	if err != nil {
-		logError(ctx, "jobs: list inactive users", err)
+	users, listErr := st.InactiveUsers(ctx, cutoff)
+	if listErr != nil {
+		logError(ctx, "jobs: list inactive users", listErr)
 	}
 
 	for _, u := range users {
@@ -111,16 +170,22 @@ func purge(ctx context.Context, st *store.Store, auth AuthRows, rv Revoker, now 
 			return
 		}
 
-		purgeUser(ctx, st, rv, u.ID, cutoff)
+		if purgeUser(ctx, st, rv, u.ID, cutoff) {
+			rec.Purged(kindUser, 1)
+		}
 	}
 
 	n, err := auth.PurgeUnusedClients(ctx, cutoff, now().Add(-neverUsedClientWindow))
+	recordRun(ctx, rec, jobPurge, errors.Join(listErr, err))
+
 	if err != nil {
 		logError(ctx, "jobs: purge unused clients", err)
 		return
 	}
 
 	if n > 0 {
+		rec.Purged(kindClient, n)
+
 		slog.InfoContext(ctx, "jobs: purged unused clients", slog.Int("count", n))
 	}
 }
@@ -133,7 +198,7 @@ func purge(ctx context.Context, st *store.Store, auth AuthRows, rv Revoker, now 
 // under a retired key) is not revoked and does not block the purge: the local
 // data must go regardless. A failed revoke only warns, for the same reason;
 // the user can still revoke from their Google account page.
-func purgeUser(ctx context.Context, st *store.Store, rv Revoker, userID string, cutoff time.Time) {
+func purgeUser(ctx context.Context, st *store.Store, rv Revoker, userID string, cutoff time.Time) (purged bool) {
 	refresh := ""
 	// expected is nullable: nil deletes without comparing the stored token.
 	expected := &refresh
@@ -153,24 +218,26 @@ func purgeUser(ctx context.Context, st *store.Store, rv Revoker, userID string, 
 	deleted, err := st.DeleteUserIfInactive(ctx, userID, cutoff, expected)
 	if err != nil {
 		logError(ctx, "jobs: delete inactive user", err, slog.String("user_id", userID))
-		return
+		return false
 	}
 
 	if !deleted {
 		slog.InfoContext(ctx, "jobs: user active again, not purged", slog.String("user_id", userID))
-		return
+		return false
 	}
 
 	slog.InfoContext(ctx, "user disconnected", slog.String("user_id", userID), slog.String("reason", "inactive"))
 
 	if refresh == "" {
-		return
+		return true
 	}
 
 	if err := rv.Revoke(ctx, refresh); err != nil {
 		slog.WarnContext(ctx, "jobs: google revoke failed after deleting the user",
 			slog.String("user_id", userID), slog.Any("error", err))
 	}
+
+	return true
 }
 
 // logError logs a job failure, except the expected one when shutdown

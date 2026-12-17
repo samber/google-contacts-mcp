@@ -138,7 +138,7 @@ func runServe(ctx context.Context, cfg config.Config, stdout io.Writer) (err err
 
 	var bg sync.WaitGroup
 	bg.Go(func() { a.limiter.Run(bgCtx) })
-	bg.Go(func() { jobs.Run(bgCtx, st, authStore, a.google, time.Now) })
+	bg.Go(func() { jobs.RunWithMetrics(bgCtx, st, authStore, a.google, time.Now, metrics) })
 
 	deadline, runErr := serveUntilDone(ctx, log, servers, listeners, shutdownPlan{
 		timeout: shutdownTimeout, reserve: shutdownReserve,
@@ -224,6 +224,7 @@ func newApp(d appDeps) (*app, error) {
 	// Always wired, metrics or not: the hook also records the Google status
 	// that tool-call log lines report.
 	gcfg.OnPeopleCall = d.metrics.GoogleHook()
+	gcfg.OnRefresh = d.metrics.GoogleRefresh
 	gcfg.Logger = d.log
 	gcfg.Draining = d.draining
 	up := google.NewUpstream(gcfg, d.st, nil)
