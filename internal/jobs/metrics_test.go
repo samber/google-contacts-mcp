@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/samber/google-contacts-mcp/internal/store"
 )
 
 // recorderLog is a Recorder that keeps what it receives.
@@ -19,6 +21,7 @@ func newRecorderLog() *recorderLog {
 
 func (r *recorderLog) JobRun(job, result string) { r.runs[job+"/"+result]++ }
 func (r *recorderLog) Purged(kind string, n int) { r.purged[kind] += n }
+func (*recorderLog) Census(store.Census)         {}
 
 func TestPurge_RecordsRunAndPurgedRows(t *testing.T) {
 	t.Parallel()

@@ -50,12 +50,16 @@ type Metrics struct {
 	purged           *prometheus.CounterVec
 	googleRefreshes  *prometheus.CounterVec
 	batchItems       *prometheus.CounterVec
+
+	// stats are the gauges the census job refreshes from the database.
+	stats *stats
 }
 
 // NewMetrics creates the metrics and registers them on reg. It panics when a
 // metric is already registered on reg, which only a wiring bug can cause.
 func NewMetrics(reg prometheus.Registerer) *Metrics {
 	m := &Metrics{
+		stats: newStats(),
 		toolCalls: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "tool_calls_total",
@@ -124,7 +128,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		jobRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "job_runs_total",
-			Help:      "Background job runs by task (flush, cleanup, purge) and result (ok, error).",
+			Help:      "Background job runs by task (flush, cleanup, purge, census) and result (ok, error).",
 		}, []string{labelJob, labelResult}),
 		purged: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
@@ -145,6 +149,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	reg.MustRegister(m.toolCalls, m.toolDuration, m.googleCalls, m.googleDuration, m.rateLimited,
 		m.grants, m.clientAuth, m.keySetFetches, m.documentsRefused,
 		m.inFlight, m.inFlightMax, m.inFlightRefused, m.jobRuns, m.purged, m.googleRefreshes, m.batchItems)
+	reg.MustRegister(m.stats.collectors()...)
 
 	return m
 }

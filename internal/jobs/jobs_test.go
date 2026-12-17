@@ -177,6 +177,25 @@ func waitDeleted(t *testing.T, st *store.Store, users ...store.User) {
 	}
 }
 
+// waitFor polls cond until it holds, failing the test after waitTimeout.
+// Run purges users first, then revokes their grants, then purges clients:
+// stopping the run loop before the last step of interest lets its cancelled
+// context abort that step.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(waitTimeout)
+
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+
+		time.Sleep(pollEvery)
+	}
+}
+
+// waitClientGone polls until the client no longer exists.
 // waitClientDeleted polls until the client is gone. purge deletes clients
 // after users, so users being gone does not mean the client pass ran.
 func waitClientDeleted(t *testing.T, auth *mcpauth.Store, clientID string) {
@@ -255,6 +274,57 @@ func TestJobs_ActiveUsersKept(t *testing.T) {
 
 	if _, err := f.auth.ClientByID(context.Background(), "client-1"); err != nil {
 		t.Errorf("recent client purged: %v", err)
+	}
+}
+
+// censusRecorder is a Recorder that keeps the last census it received.
+type censusRecorder struct {
+	mu   sync.Mutex
+	last *store.Census
+}
+
+func (*censusRecorder) JobRun(string, string) {}
+func (*censusRecorder) Purged(string, int)    {}
+
+func (c *censusRecorder) Census(v store.Census) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.last = &v
+}
+
+func (c *censusRecorder) get() *store.Census {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.last
+}
+
+func TestJobs_CensusAtStart(t *testing.T) {
+	t.Parallel()
+
+	rv := newFakeRevoke(t, http.StatusOK)
+	f := newFixture(t, rv)
+	rec := &censusRecorder{}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		RunWithMetrics(ctx, f.st, f.auth, f.up, time.Now, rec)
+	}()
+
+	waitFor(t, "census", func() bool { return rec.get() != nil })
+	cancel()
+	<-done
+
+	// The fixture holds two users just created (so active) and one DCR
+	// client, no live refresh token.
+	want := store.Census{Users: 2, ClientsDCR: 1, ActiveHour: 2, ActiveDay: 2}
+	if got := *rec.get(); got != want {
+		t.Errorf("census = %+v, want %+v", got, want)
 	}
 }
 
