@@ -49,6 +49,7 @@ const (
 	jobFlush   = "flush"
 	jobCleanup = "cleanup"
 	jobPurge   = "purge"
+	jobCensus  = "census"
 
 	resultOK    = "ok"
 	resultError = "error"
@@ -63,6 +64,8 @@ const (
 type Recorder interface {
 	JobRun(job, result string)
 	Purged(kind string, n int)
+	// Census reports the aggregate counts read from the database.
+	Census(c store.Census)
 }
 
 // noRecorder drops every metric.
@@ -70,11 +73,13 @@ type noRecorder struct{}
 
 func (noRecorder) JobRun(string, string) {}
 func (noRecorder) Purged(string, int)    {}
+func (noRecorder) Census(store.Census)   {}
 
-// Run performs the cleanup and the purge once, then every job on its
-// interval, until ctx is done. The first pass runs at start so frequent
+// Run performs the cleanup, the purge and the census once, then every job on
+// its interval, until ctx is done. The first pass runs at start so frequent
 // restarts never skip the daily purge. The last_seen_at flush has no first
-// pass: nothing is pending at start. It shares this goroutine with the purge,
+// pass: nothing is pending at start. The census follows each flush, so its
+// active-user counts are as fresh as the database. It shares this goroutine with the purge,
 // so a flush and a purge never overlap. now is the clock; time.Now in
 // production.
 func Run(ctx context.Context, st *store.Store, auth AuthRows, rv Revoker, now func() time.Time) {
@@ -89,6 +94,7 @@ func RunWithMetrics(ctx context.Context, st *store.Store, auth AuthRows, rv Revo
 
 	runCleanup(ctx, auth, now, rec)
 	purge(ctx, st, auth, rv, now, rec)
+	runCensus(ctx, st, now, rec)
 
 	flush := time.NewTicker(touchFlushInterval)
 	defer flush.Stop()
@@ -105,6 +111,7 @@ func RunWithMetrics(ctx context.Context, st *store.Store, auth AuthRows, rv Revo
 			return
 		case <-flush.C:
 			flushTouches(ctx, st, rec)
+			runCensus(ctx, st, now, rec)
 		case <-hourly.C:
 			runCleanup(ctx, auth, now, rec)
 		case <-daily.C:
@@ -124,6 +131,20 @@ func flushTouches(ctx context.Context, st *store.Store, rec Recorder) {
 	}
 
 	recordRun(ctx, rec, jobFlush, nil)
+}
+
+// runCensus reads the aggregate counts for the gauges. A failure is logged and
+// the gauges keep their last values until the next tick.
+func runCensus(ctx context.Context, st *store.Store, now func() time.Time, rec Recorder) {
+	c, err := st.Census(ctx, now())
+	recordRun(ctx, rec, jobCensus, err)
+
+	if err != nil {
+		logError(ctx, "jobs: census", err)
+		return
+	}
+
+	rec.Census(c)
 }
 
 // recordRun reports one job run. A run that shutdown canceled is not a

@@ -19,10 +19,10 @@
   - Missing Contacts permission shows `pageContactsMissing` (permission in `<strong>`) with a button to `Pending.AuthorizeURL()`, which replays the client's authorize request so the user reaches Google's consent page again. `page.Message` is `template.HTML`: constants only, never request or Google data.
   - Refusals render `templates/google_error.html` in the shared layout (`PageTemplates`, `UsePages`).
   - `googletest/`: fake Google (authorization page, token endpoint, signed ID tokens, contact groups) for tests only.
-- `internal/jobs`: per-minute flush of batched `last_seen_at` (`TouchUser` only writes memory; `Store.Close` flushes too), hourly `mcpauth` expired-row cleanup, daily 180-day inactive-user purge (guarded against reconnects), `mcpauth` purge of clients unused 180 days or never used after 24 h.
+- `internal/jobs`: per-minute flush of batched `last_seen_at` (`TouchUser` only writes memory; `Store.Close` flushes too) followed by the census (`Store.Census`, aggregate counts only, handed to the `Recorder`), hourly `mcpauth` expired-row cleanup, daily 180-day inactive-user purge (guarded against reconnects), `mcpauth` purge of clients unused 180 days or never used after 24 h.
 - `internal/limits`: per-user read/write token buckets, per-user write lock.
 - `internal/mcpauth`: OAuth authorization server package: metadata, CIMD, DCR, consent, upstream callback, token, revoke, bearer verifier, per-user client list and revoke for app dashboards (`UserClients`, `RevokeUserClient`). Reference: `internal/mcpauth/README.md`.
-- `internal/obs`: Prometheus metrics, per-call tool logging. `Metrics` also counts in-flight requests, job runs, purged rows, Google token refreshes and batch items. `Metrics.Auth()` maps `mcpauth.Metrics`; every metric and label value is listed in `docs/self-hosting.md`.
+- `internal/obs`: Prometheus metrics, per-call tool logging. `stats.go`: census gauges (`connected_users`, `connections`, `mcp_clients{source}`, `active_users{window}`) and `RegisterConfig`, one `config_<setting>` gauge per numeric or on/off setting, wired by `configSettings` in `cmd/google-contacts-mcp/configmetrics.go`. `Metrics` also counts in-flight requests, job runs, purged rows, Google token refreshes and batch items. `Metrics.Auth()` maps `mcpauth.Metrics`; every metric and label value is listed in `docs/self-hosting.md`.
 - `internal/store`: SQLite store, embedded migrations, users and encrypted Google tokens. `AuthStore` opens the `mcpauth` store on the same database.
   - `Open` runs the `mcpauth` migrations (recorded as `mcpauth/NNN_*.sql`) before the app's: `003_mcpauth_switch.sql` copies DCR clients into `auth_clients`, then drops the old OAuth tables.
   - `Open` refuses, before migrating, a database recording a migration of either set this binary does not embed (`ErrUnknownMigration`); such a file is never deleted.
@@ -83,6 +83,7 @@ Other `make` targets: `build` (compiles every package, then writes `dist/google-
 - Every tool needs a `title` and explicit `readOnlyHint`, `destructiveHint`, `openWorldHint`: Claude's and OpenAI's directories reject tools without them (`TestToolAnnotations`).
 - Flags must stay in sync with the configuration table in `docs/self-hosting.md`.
 - Metrics and their label values (the `mcpauth` sets included) must stay in sync with the metrics table in `docs/self-hosting.md`.
+- Every new numeric or on/off flag gets a `config_*` gauge in `configSettings` (never a secret, URL or name). Database gauges are aggregate counts: never a per-user or per-client label.
 - Conventional Commits.
 
 ## MCP tool design: batching
