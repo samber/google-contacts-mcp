@@ -259,7 +259,7 @@ func newApp(d appDeps) (*app, error) {
 		Draining:            d.draining,
 	})
 
-	return &app{handler: web.New(d.cfg, authSrv, mcpHandler, d.metricsHandler), google: up, limiter: lim}, nil
+	return &app{handler: web.WithHealth(d.cfg, healthCheck(d.st), d.metrics.HealthCheck, web.New(d.cfg, authSrv, mcpHandler, d.metricsHandler)), google: up, limiter: lim}, nil
 }
 
 // listenAll binds every server's address before anything starts serving, so a

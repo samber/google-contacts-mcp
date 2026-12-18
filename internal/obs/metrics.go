@@ -30,6 +30,21 @@ const (
 	labelJob    = "task"
 )
 
+// Values of the result label of health_checks_total: the database probe's
+// state (ok, locked, timeout, error) or unauthorized for a request without the
+// health credentials. The web package owns the strings; the command's tests
+// keep them equal to this list.
+const (
+	HealthOK           = "ok"
+	HealthLocked       = "locked"
+	HealthTimeout      = "timeout"
+	HealthError        = "error"
+	HealthUnauthorized = "unauthorized"
+)
+
+// HealthResults lists the values of the result label of health_checks_total.
+var HealthResults = []string{HealthOK, HealthLocked, HealthTimeout, HealthError, HealthUnauthorized}
+
 // Metrics records tool calls, Google API calls, rate-limit rejections and
 // the authorization server's outcomes (Auth). Every method is a no-op on a
 // nil *Metrics, so metrics stay optional for callers.
@@ -46,6 +61,7 @@ type Metrics struct {
 	inFlight         prometheus.Gauge
 	inFlightMax      prometheus.Gauge
 	inFlightRefused  prometheus.Counter
+	healthChecks     *prometheus.CounterVec
 	jobRuns          *prometheus.CounterVec
 	purged           *prometheus.CounterVec
 	googleRefreshes  *prometheus.CounterVec
@@ -120,6 +136,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name:      "requests_in_flight_max",
 			Help:      "Most MCP requests served at once (--max-in-flight-requests).",
 		}),
+		healthChecks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "health_checks_total",
+			Help:      "Requests to the health endpoint, by result (ok, locked, timeout, error, unauthorized).",
+		}, []string{labelResult}),
 		inFlightRefused: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "requests_refused_total",
@@ -148,7 +169,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	reg.MustRegister(m.toolCalls, m.toolDuration, m.googleCalls, m.googleDuration, m.rateLimited,
 		m.grants, m.clientAuth, m.keySetFetches, m.documentsRefused,
-		m.inFlight, m.inFlightMax, m.inFlightRefused, m.jobRuns, m.purged, m.googleRefreshes, m.batchItems)
+		m.inFlight, m.inFlightMax, m.inFlightRefused, m.healthChecks, m.jobRuns, m.purged, m.googleRefreshes, m.batchItems)
 	reg.MustRegister(m.stats.collectors()...)
 
 	return m
@@ -218,6 +239,15 @@ func (m *Metrics) RequestRefused() {
 	}
 
 	m.inFlightRefused.Inc()
+}
+
+// HealthCheck records one request to the health endpoint, by result.
+func (m *Metrics) HealthCheck(result string) {
+	if m == nil {
+		return
+	}
+
+	m.healthChecks.WithLabelValues(result).Inc()
 }
 
 // JobRun records one background job run; result is "ok" or "error".
