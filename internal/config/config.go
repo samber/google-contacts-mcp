@@ -43,6 +43,8 @@ const (
 	defaultMaxInFlightRequests = 1000
 	// minMetricsPasswordLen resists online brute force on the basic-auth metrics endpoint.
 	minMetricsPasswordLen = 16
+	// minHealthPasswordLen resists online brute force on the basic-auth health endpoint.
+	minHealthPasswordLen = 16
 
 	// schemeHTTPS is required for the public base URL: it is also the OAuth issuer.
 	schemeHTTPS = "https"
@@ -69,6 +71,8 @@ const (
 	flagMetricsUser         = "metrics-user"
 	flagMetricsPassword     = "metrics-password"
 	flagMetricsPasswordFile = "metrics-password-file"
+	flagHealthUser          = "health-user"
+	flagHealthPassword      = "health-password"
 	flagRateLimitReads      = "rate-limit-reads"
 	flagRateLimitWrites     = "rate-limit-writes"
 	flagMaxInFlightRequests = "max-in-flight-requests"
@@ -105,6 +109,10 @@ type Config struct {
 	MetricsListen   string
 	MetricsUser     string
 	MetricsPassword string
+	// HealthUser and HealthPassword protect GET /health with Basic auth; both
+	// empty leave the route off (404).
+	HealthUser      string
+	HealthPassword  string
 	RateLimitReads  int
 	RateLimitWrites int
 	// MaxInFlightRequests caps the MCP requests running at once.
@@ -167,6 +175,8 @@ func (c Config) logAttrs() []slog.Attr {
 		slog.String("metrics_listen", c.MetricsListen),
 		slog.String("metrics_user", c.MetricsUser),
 		slog.String("metrics_password", redacted),
+		slog.String("health_user", c.HealthUser),
+		slog.String("health_password", redacted),
 		slog.Int("rate_limit_reads", c.RateLimitReads),
 		slog.Int("rate_limit_writes", c.RateLimitWrites),
 		slog.Int("max_in_flight_requests", c.MaxInFlightRequests),
@@ -197,6 +207,7 @@ type raw struct {
 	baseURL, listen, dbPath, googleClientID, allowedDomains, logLevel string
 	metricsPath, metricsListen, metricsUser                           string
 	metricsPassword, metricsPasswordFile                              string
+	healthUser, healthPassword                                        string
 	siteURL, openAIAppsChallenge                                      string
 	enableDCR, metrics                                                bool
 	rateLimitReads, rateLimitWrites, maxInFlightRequests              int
@@ -261,6 +272,8 @@ func newFlagSet(getenv func(string) string, r *raw) (*flag.FlagSet, error) {
 	str(&r.metricsUser, flagMetricsUser, "", "metrics basic-auth user (required with --metrics)")
 	str(&r.metricsPassword, flagMetricsPassword, "", "metrics basic-auth password, 16+ characters")
 	str(&r.metricsPasswordFile, flagMetricsPasswordFile, "", "file holding the metrics basic-auth password")
+	str(&r.healthUser, flagHealthUser, "", "health endpoint basic-auth user (empty: GET /health is off)")
+	str(&r.healthPassword, flagHealthPassword, "", "health endpoint basic-auth password, 16+ characters")
 	integer(&r.rateLimitReads, flagRateLimitReads, defaultRateLimitReads, "per-user reads per minute")
 	integer(&r.rateLimitWrites, flagRateLimitWrites, defaultRateLimitWrites, "per-user writes per minute")
 	integer(&r.maxInFlightRequests, flagMaxInFlightRequests, defaultMaxInFlightRequests, "MCP requests running at once across all users")
@@ -373,6 +386,8 @@ func Load(cmd string, args []string, getenv func(string) string) (Config, error)
 		MetricsPath:         r.metricsPath,
 		MetricsListen:       r.metricsListen,
 		MetricsUser:         r.metricsUser,
+		HealthUser:          r.healthUser,
+		HealthPassword:      r.healthPassword,
 		RateLimitReads:      r.rateLimitReads,
 		RateLimitWrites:     r.rateLimitWrites,
 		MaxInFlightRequests: r.maxInFlightRequests,
@@ -426,6 +441,8 @@ func Load(cmd string, args []string, getenv func(string) string) (Config, error)
 	if cfg.Metrics {
 		errs = append(errs, validateMetricsAuth(cfg.MetricsUser, cfg.MetricsPassword)...)
 	}
+
+	errs = append(errs, validateHealthAuth(cfg.HealthUser, cfg.HealthPassword)...)
 
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, err
@@ -575,4 +592,26 @@ func parseDomains(raw string) []string {
 	}
 
 	return out
+}
+
+// validateHealthAuth checks the pair guarding GET /health: both empty (route
+// off) or both set, with a password long enough to resist online guessing.
+func validateHealthAuth(user, password string) []error {
+	if user == "" && password == "" {
+		return nil
+	}
+
+	var errs []error
+	if user == "" {
+		errs = append(errs, fmt.Errorf("--%s is required with --%s", flagHealthUser, flagHealthPassword))
+	}
+
+	switch {
+	case password == "":
+		errs = append(errs, fmt.Errorf("--%s is required with --%s", flagHealthPassword, flagHealthUser))
+	case utf8.RuneCountInString(password) < minHealthPasswordLen:
+		errs = append(errs, fmt.Errorf("--%s must be at least %d characters", flagHealthPassword, minHealthPasswordLen))
+	}
+
+	return errs
 }

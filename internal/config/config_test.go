@@ -403,6 +403,52 @@ func TestLoad_BaseURLMustBeHTTPSOrigin(t *testing.T) {
 	}
 }
 
+func TestLoad_Health(t *testing.T) {
+	t.Parallel()
+
+	const (
+		pw15 = "123456789012345"
+		pw16 = "1234567890123456"
+	)
+
+	cfg, err := Load(CmdServe, withArgs(), envFunc(nil))
+	if err != nil {
+		t.Fatalf("no health flags: %v", err)
+	}
+
+	if cfg.HealthUser != "" || cfg.HealthPassword != "" {
+		t.Errorf("default health credentials = %q, %q, want none", cfg.HealthUser, cfg.HealthPassword)
+	}
+
+	for name, args := range map[string][]string{
+		"password without user": withArgs("--health-password=" + pw16),
+		"user without password": withArgs("--health-user=u"),
+		"short password":        withArgs("--health-user=u", "--health-password="+pw15),
+	} {
+		if _, err := Load(CmdServe, args, envFunc(nil)); err == nil || !strings.Contains(err.Error(), "health-") {
+			t.Errorf("%s: err = %v, want a health-* error", name, err)
+		}
+	}
+
+	cfg, err = Load(CmdServe, withArgs("--health-user=u", "--health-password="+pw16), envFunc(nil))
+	if err != nil {
+		t.Fatalf("flags: %v", err)
+	}
+
+	if cfg.HealthUser != "u" || cfg.HealthPassword != pw16 {
+		t.Errorf("flags: health credentials = %q, %q", cfg.HealthUser, cfg.HealthPassword)
+	}
+
+	cfg, err = Load(CmdServe, withArgs(), envFunc(map[string]string{"HEALTH_USER": "env-user", "HEALTH_PASSWORD": pw16}))
+	if err != nil {
+		t.Fatalf("env: %v", err)
+	}
+
+	if cfg.HealthUser != "env-user" || cfg.HealthPassword != pw16 {
+		t.Errorf("env: health credentials = %q, %q", cfg.HealthUser, cfg.HealthPassword)
+	}
+}
+
 func TestLoad_Metrics(t *testing.T) {
 	t.Parallel()
 
@@ -746,6 +792,7 @@ func TestConfigPrintingRedactsSecrets(t *testing.T) {
 		"printed-encryption-keys-0123456789",
 		"printed-metrics-password-0123456",
 		"printed-user@example.com",
+		"printed-health-password-0123456",
 	}
 	cfg := Config{
 		BaseURL:             parse("https://printed-base.example.com"),
@@ -760,6 +807,8 @@ func TestConfigPrintingRedactsSecrets(t *testing.T) {
 		MetricsListen:       "127.0.0.1:19090",
 		MetricsUser:         "printed-metrics-user",
 		MetricsPassword:     hidden[2],
+		HealthUser:          "printed-health-user",
+		HealthPassword:      "printed-health-password-0123456",
 		RateLimitReads:      4242,
 		RateLimitWrites:     2424,
 		SiteURL:             parse("https://printed-site.example.com"),
@@ -768,7 +817,7 @@ func TestConfigPrintingRedactsSecrets(t *testing.T) {
 	}
 	visible := []string{
 		"https://printed-base.example.com", cfg.Listen, cfg.DBPath, cfg.GoogleClientID,
-		"printed-domain.example.org", "WARN", cfg.MetricsPath, cfg.MetricsListen, cfg.MetricsUser,
+		"printed-domain.example.org", "WARN", cfg.MetricsPath, cfg.MetricsListen, cfg.MetricsUser, cfg.HealthUser,
 		"4242", "2424", "https://printed-site.example.com", cfg.OpenAIAppsChallenge,
 	}
 
