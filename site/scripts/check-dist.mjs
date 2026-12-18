@@ -16,6 +16,8 @@ const {
   STORED = [],
   NEVER_STORED = [],
 } = await import('../src/data/site.ts');
+const { otherMcpSites } = await import('../src/data/mcps.ts');
+const OTHER_MCP_SITES = otherMcpSites(SITE_URL);
 
 // Go sources registering the MCP tools; the site's tool list must match them.
 // DIST_DIR and GO_TOOLS_DIR exist so scripts/check-dist.test.mjs can point the gate at a broken copy.
@@ -38,6 +40,8 @@ const PAGES = [
 // unreviewed outbound link.
 const ALLOWED_HOSTS = new Set([
   new URL(SITE_URL).host,
+  // The family's other MCP sites, linked from the footer (src/data/mcps.ts).
+  ...OTHER_MCP_SITES.map((site) => new URL(site.url).host),
   'github.com',
   // The operator's LinkedIn profile, linked from the footer (outbound link only).
   'www.linkedin.com',
@@ -124,6 +128,13 @@ function checkPage({ file, path }) {
   for (const href of ['/privacy', '/terms', REPO_URL]) {
     if (!html.includes(`href="${href}"`)) fail(`${file}: footer link to ${href} is missing`);
   }
+
+  // Every page links to each of the family's other MCP sites from the footer, and not to itself there.
+  const family = html.match(/<nav aria-label="Other MCP servers"[^>]*>[\s\S]*?<\/nav>/)?.[0] ?? '';
+  for (const site of OTHER_MCP_SITES) {
+    if (!family.includes(`href="${site.url}"`)) fail(`${file}: footer link to ${site.name} (${site.url}) is missing`);
+  }
+  if (family.includes(`href="${SITE_URL}"`)) fail(`${file}: the footer must not list this site among the other MCP servers`);
 
   for (const host of externalHosts(html)) {
     if (!ALLOWED_HOSTS.has(host)) fail(`${file}: reference to disallowed host ${host}`);
