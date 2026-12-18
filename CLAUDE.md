@@ -85,6 +85,7 @@ Other `make` targets: `build` (compiles every package, then writes `dist/google-
 - Metrics and their label values (the `mcpauth` sets included) must stay in sync with the metrics table in `docs/self-hosting.md`.
 - Every new numeric or on/off flag gets a `config_*` gauge in `configSettings` (never a secret, URL or name). Database gauges are aggregate counts: never a per-user or per-client label.
 - Every failure returned to a client is logged, with fixed labels only, never error text: a failed call on its `tool call` line (`error_class`, `google_status`; info for an expected outcome, warn for an unreachable upstream, error otherwise); a failure that the call survives (a failed item of a batch, a failed part of an answer) on a `tool item failed` line, logged where the failure is turned into the answer's text; every HTTP answer with a status of 400 or more on `http response failed` (`web.LogFailures`, `internal/web/failures.go`, kept identical in the 5 MCP repos, wrapped around every handler in `newHTTPServer`). Set the `class` where a `toolError` is built; one without a class is logged as `client_error`.
+- A new MCP server also means a new entry in `MCP_SITES` (`site/src/data/mcps.ts`) of every other MCP repo: each site's footer links to all the others (rule in `site/CLAUDE.md`). Never ship a new server without those PRs.
 - Conventional Commits.
 
 ## MCP tool design: batching
