@@ -63,7 +63,7 @@ Each instance is its own OAuth 2.1 authorization server toward MCP clients, buil
 
 ## Logs and metrics
 
-- Logs never contain tokens, codes, secrets, contact data or Google response bodies at the default level. Each tool call logs 1 info line with tool, user id, duration, status, Google status and result count. A call that fails in the server or at Google also logs its cause, with no argument or result. Error details that could quote a client's metadata document or assertion are logged at `debug` only.
+- Logs never contain tokens, codes, secrets, contact data or Google response bodies at the default level. Each tool call logs 1 info line with tool, user id, duration, status, Google status and result count. A call that fails in the server or at Google also logs its cause, with no argument or result. Error details that could quote a client's metadata document or assertion are logged at `debug` only. Every failure returned to a client is logged with its error class and, for a Google status or kind, that status or kind, never the text of the error: a failed call on its tool call line, a failed item of a batch or part of an answer on its own `tool item failed` line (with the item index or part name), and every HTTP answer with a status of 400 or more on a `http response failed` line (method, route without query string, status, and the OAuth or JSON-RPC error code of a JSON answer).
 - `debug` also logs tool arguments and results: do not use it in production. The server warns at start when the level is `debug`.
 - Metrics are off by default. They carry no user or client identifiers and sit behind basic authentication (a password of at least 16 characters).
 

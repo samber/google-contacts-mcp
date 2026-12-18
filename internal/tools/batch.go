@@ -141,10 +141,11 @@ func checkResourceNames(field string, names []string) error {
 }
 
 // itemFailure turns the error of one item into its status and the message the
-// assistant sees. A missing contact is itemNotFound; everything else is
-// itemFailed, with the cause of an internal error logged here because the
-// call itself succeeds and the middleware never sees it.
-func itemFailure(ctx context.Context, log *slog.Logger, tool string, err error) (status, msg string) {
+// assistant sees. A missing contact is itemNotFound, which only counts in the
+// metrics; every other failure is itemFailed and is logged here, with its
+// class and, for an internal error, its cause, because the call itself
+// succeeds and the middleware never sees it.
+func itemFailure(ctx context.Context, log *slog.Logger, tool string, index int, err error) (status, msg string) {
 	if errors.Is(err, contacts.ErrNotFound) {
 		return itemNotFound, msgContactNotFound
 	}
@@ -154,9 +155,17 @@ func itemFailure(ctx context.Context, log *slog.Logger, tool string, err error) 
 		return itemFailed, msgInternal
 	}
 
-	if te.cause != nil {
-		log.ErrorContext(ctx, "tool item failed", slog.String("tool", tool), slog.Any("error", te.cause))
+	attrs := []slog.Attr{
+		slog.String("tool", tool),
+		slog.Int("item", index),
+		slog.String(keyErrorClass, te.logClass()),
 	}
+
+	if te.cause != nil {
+		attrs = append(attrs, slog.Any("error", te.cause))
+	}
+
+	log.LogAttrs(ctx, te.level(), msgItemFailureLog, attrs...)
 
 	return itemFailed, te.msg
 }
@@ -216,7 +225,7 @@ func contactItem(index int, status string, c contacts.Contact) BatchItem {
 
 // failedItem is the result of an item that failed with err.
 func (d Deps) failedItem(ctx context.Context, tool string, index int, resourceName string, err error) BatchItem {
-	status, msg := itemFailure(ctx, d.logger(), tool, err)
+	status, msg := itemFailure(ctx, d.logger(), tool, index, err)
 
 	return BatchItem{Index: index, Status: status, ResourceName: resourceName, Error: msg}
 }
