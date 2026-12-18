@@ -69,6 +69,8 @@ const (
 const (
 	msgToolCallLog     = "tool call"
 	msgHandlerPanicLog = "tools: tool call handler panicked"
+	// msgItemFailureLog is the line of one failed item of a batch.
+	msgItemFailureLog = "tool item failed"
 )
 
 // Tool call statuses, in logs and in the tool_calls metric.
@@ -83,8 +85,36 @@ const (
 // errorClass* labels, never the raw error text, which may quote data.
 const keyErrorClass = "error_class"
 
-// errorClassPanic is the error class of a call whose tool panicked.
-const errorClassPanic = "panic"
+// Error classes of failed calls, in logs only.
+const (
+	// errorClassPanic is the error class of a call whose tool panicked.
+	errorClassPanic = "panic"
+	// errorClassInternal is an error whose text was not built for the assistant.
+	errorClassInternal = "internal"
+	// errorClassUnreachable is a Google that did not answer.
+	errorClassUnreachable = "unreachable"
+	// errorClassUpstreamStatus is Google answering with an unexpected status
+	// (the status is on the line as google_status).
+	errorClassUpstreamStatus = "upstream_status"
+	// The classes below are expected outcomes, logged at info: the client got a
+	// message telling it what to change, and nothing is wrong on the server.
+	errorClassNotFound        = "not_found"
+	errorClassInvalidArgument = "invalid_argument"
+	errorClassUpstreamAuth    = "upstream_auth"
+	errorClassRateLimited     = "rate_limited"
+	errorClassConflict        = "conflict"
+	errorClassGroup           = "group_error"
+	errorClassCanceled        = "canceled"
+	// errorClassClient labels an error built with a message and nothing else.
+	errorClassClient = "client_error"
+)
+
+// expectedClasses are the classes of failures that need no action on the
+// server. A failure of any other class logs at warn, or at error with its cause.
+var expectedClasses = map[string]struct{}{
+	errorClassNotFound: {}, errorClassInvalidArgument: {}, errorClassUpstreamAuth: {}, errorClassRateLimited: {},
+	errorClassConflict: {}, errorClassGroup: {}, errorClassCanceled: {}, errorClassClient: {},
+}
 
 // Log keys of a failed call besides keyErrorClass: the Go type of the
 // underlying panic value (bounded by the code, never data), and a panic's
@@ -430,15 +460,7 @@ func (d Deps) finishCall(ctx context.Context, rec callRecord) {
 	}
 
 	if isToolError && te.cause != nil {
-		// The cause comes from our code or Google's status, never from the
-		// tool arguments or a token. An unreachable Google is an outage to
-		// watch, not a bug in this server.
-		level := slog.LevelError
-		if te.unreachable {
-			level = slog.LevelWarn
-		}
-
-		log.LogAttrs(ctx, level, "tool call failed", failureAttrs(rec, te)...)
+		d.logCause(ctx, rec, te)
 	}
 
 	attrs := []slog.Attr{
@@ -458,7 +480,10 @@ func (d Deps) finishCall(ctx context.Context, rec callRecord) {
 		}
 	}
 
-	log.LogAttrs(ctx, slog.LevelInfo, msgToolCallLog, attrs...)
+	level, failure := callFailure(rec.err)
+	attrs = append(attrs, failure...)
+
+	log.LogAttrs(ctx, level, msgToolCallLog, attrs...)
 	d.Metrics.ToolCall(rec.tool, status, rec.duration)
 
 	if out, ok := rec.out.(BatchOutput); ok {
@@ -466,6 +491,34 @@ func (d Deps) finishCall(ctx context.Context, rec callRecord) {
 			d.Metrics.BatchItem(rec.tool, it.Status)
 		}
 	}
+}
+
+// logCause logs the internal cause of a failed call on its own line. The cause
+// comes from our code or Google's status, never from the tool arguments or a
+// token. An unreachable Google is an outage to watch, not a bug in this server.
+func (d Deps) logCause(ctx context.Context, rec callRecord, te *toolError) {
+	level := slog.LevelError
+	if te.unreachable {
+		level = slog.LevelWarn
+	}
+
+	d.logger().LogAttrs(ctx, level, "tool call failed", failureAttrs(rec, te)...)
+}
+
+// callFailure is the level of a call's log line and the attributes saying why it
+// failed: none for a success; the error class for every failure, with the Go
+// type of an error that is not a toolError. Never the text of an error.
+func callFailure(err error) (slog.Level, []slog.Attr) {
+	if err == nil {
+		return slog.LevelInfo, nil
+	}
+
+	te, ok := errors.AsType[*toolError](err)
+	if !ok {
+		return slog.LevelError, []slog.Attr{slog.String(keyErrorClass, errorClassInternal), slog.String(keyErrorType, fmt.Sprintf("%T", err))}
+	}
+
+	return te.level(), []slog.Attr{slog.String(keyErrorClass, te.logClass())}
 }
 
 // failureAttrs are the attributes of a failed call's cause line: the tool,
@@ -537,6 +590,46 @@ type toolError struct {
 
 func (e *toolError) Error() string { return e.msg }
 
+// logClass is the class a failure is logged under: the class set where the
+// error was built, else one derived from its flags, so no failure goes to the
+// log without one.
+func (e *toolError) logClass() string {
+	switch {
+	case e.class != "":
+		return e.class
+	case e.rateKind != "":
+		return errorClassRateLimited
+	case e.canceled:
+		return errorClassCanceled
+	case e.unreachable:
+		return errorClassUnreachable
+	case e.cause != nil:
+		return errorClassInternal
+	}
+
+	return errorClassClient
+}
+
+// level is the log level of the call line of a failure: info for an expected
+// outcome, warn when Google is unreachable or answered unexpectedly, error for
+// an internal failure.
+func (e *toolError) level() slog.Level {
+	class := e.logClass()
+
+	switch {
+	case e.unreachable:
+		return slog.LevelWarn
+	case class == errorClassInternal || class == errorClassPanic:
+		return slog.LevelError
+	}
+
+	if _, expected := expectedClasses[class]; expected {
+		return slog.LevelInfo
+	}
+
+	return slog.LevelWarn
+}
+
 func newToolError(msg string) error { return &toolError{msg: msg} }
 
 // publicError is err as the assistant sees it: a toolError without its
@@ -587,26 +680,26 @@ func mapError(err error, notFound string) error {
 	case errors.As(err, &te):
 		return te
 	case errors.Is(err, context.Canceled):
-		return &toolError{msg: msgCanceled, canceled: true}
+		return &toolError{msg: msgCanceled, canceled: true, class: errorClassCanceled}
 	case errors.As(err, &ue):
-		return &toolError{msg: msgUnreachable, cause: ue, unreachable: true}
+		return &toolError{msg: msgUnreachable, cause: ue, unreachable: true, class: errorClassUnreachable}
 	case errors.As(err, &rl):
-		return &toolError{msg: rl.Error(), rateKind: rateKindGoogle}
+		return &toolError{msg: rl.Error(), rateKind: rateKindGoogle, class: errorClassRateLimited}
 	case errors.Is(err, contacts.ErrUpstreamAuth):
-		return newToolError(msgUpstreamAuth)
+		return &toolError{msg: msgUpstreamAuth, class: errorClassUpstreamAuth}
 	case isPublicSentinel(err):
-		return newToolError(publicSentinelText(err))
+		return &toolError{msg: publicSentinelText(err), class: errorClassConflict}
 	case errors.Is(err, contacts.ErrNotFound):
-		return newToolError(notFound)
+		return &toolError{msg: notFound, class: errorClassNotFound}
 	case errors.Is(err, contacts.ErrInvalidArgument):
-		return newToolError(msgInvalidArgument)
+		return &toolError{msg: msgInvalidArgument, class: errorClassInvalidArgument}
 	case errors.As(err, &us):
 		// Op name and HTTP status only.
-		return newToolError(us.Error())
+		return &toolError{msg: us.Error(), class: errorClassUpstreamStatus}
 	case errors.As(err, &ge):
 		// Names only the group the caller gave.
-		return newToolError(ge.Error())
+		return &toolError{msg: ge.Error(), class: errorClassGroup}
 	}
 
-	return &toolError{msg: msgInternal, cause: err}
+	return &toolError{msg: msgInternal, cause: err, class: errorClassInternal}
 }
