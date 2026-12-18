@@ -15,6 +15,14 @@
 
 <img width="1904" height="640" alt="image" src="https://github.com/user-attachments/assets/dcedb3c9-ebbb-4aeb-99e3-8a803d56a5cd" />
 
+**See also:**
+
+- [Clever Cloud MCP](https://clevercloud-mcp.samber.dev): Manage your Clever Cloud applications, add-ons, deployments, logs and metrics from your assistant
+- [Google Meet MCP](https://google-meet-mcp.samber.dev): Ask about your Google Meet meetings: transcripts, smart notes, decisions
+- [Tesla Companion MCP](https://tesla-mcp.samber.dev): Read your Tesla battery, charging, location and Powerwall data, read-only
+- [Trakt MCP](https://trakt-mcp.samber.dev): Browse Trakt's catalog and manage your watchlist, history, ratings and lists
+- [WhatsApp MCP](https://whatsapp-mcp.samber.dev): Read your WhatsApp chats and, when enabled, send messages through a linked device
+
 ## 🛠️ Tools
 
 | Tool                           | What it does                                                                                                                                   |
