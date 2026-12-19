@@ -58,6 +58,10 @@ func (o UpsertOutput) resultCount() int {
 
 // upsertContact implements spec §8.1.
 func upsertContact(ctx context.Context, p contacts.People, in UpsertInput) (UpsertOutput, error) {
+	if err := checkArrayLens(contactArrayLens("", 0, len(in.Emails), len(in.Phones), len(in.Websites), len(in.Addresses))...); err != nil {
+		return UpsertOutput{}, err
+	}
+
 	email := strings.TrimSpace(in.Email)
 
 	key := contacts.NormalizeEmail(email)
