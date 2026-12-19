@@ -85,7 +85,10 @@ func (o BatchOutput) resultCount() int { return o.count }
 
 // batchSchema infers the input schema of In and bounds its array property
 // field to 1..maxBatchItems items, which struct tags cannot express.
-func batchSchema[In any](field string) *jsonschema.Schema {
+//
+// extra adds bounds on arrays inside the items, such as the e-mails of each
+// create_contacts item.
+func batchSchema[In any](field string, extra ...schemaBound) *jsonschema.Schema {
 	var zero In
 
 	s, err := jsonschema.For[In](nil)
@@ -102,7 +105,7 @@ func batchSchema[In any](field string) *jsonschema.Schema {
 	minItems, maxItems := 1, maxBatchItems
 	prop.MinItems, prop.MaxItems = &minItems, &maxItems
 
-	return s
+	return applySchemaBounds(s, extra...)
 }
 
 // checkBatchLen refuses an empty request or one over maxBatchItems.
@@ -278,6 +281,15 @@ func createContacts(deps Deps) toolFunc[CreateContactsInput, BatchOutput] {
 	return func(ctx context.Context, p contacts.People, in CreateContactsInput) (BatchOutput, error) {
 		if err := checkBatchLen(fieldItems, len(in.Items)); err != nil {
 			return BatchOutput{}, err
+		}
+
+		// Every item is checked before the first group lookup: one oversized
+		// item refuses the whole call, so nothing is created by halves.
+		for i, item := range in.Items {
+			prefix := fmt.Sprintf("%s[%d].", fieldItems, i)
+			if err := checkArrayLens(contactArrayLens(prefix, len(item.Groups), len(item.Emails), len(item.Phones), len(item.Websites), len(item.Addresses))...); err != nil {
+				return BatchOutput{}, err
+			}
 		}
 
 		results := make([]BatchItem, len(in.Items))

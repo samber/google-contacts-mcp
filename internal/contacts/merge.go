@@ -63,17 +63,26 @@ func Enrich(existing, incoming Contact) (Contact, []string) {
 }
 
 // appendNew returns existing plus every incoming item whose key is non-empty
-// and not already present. It copies before appending so the result never
-// shares a backing array with the caller's slice.
+// and not already present, in existing or earlier in incoming. It copies
+// before appending so the result never shares a backing array with the
+// caller's slice. Keys are kept in a set, so the merge is linear in the size
+// of both lists, however large a caller makes them.
 func appendNew[T any](existing, incoming []T, key func(T) string) ([]T, bool) {
 	out := existing
 	copied := false
 
+	seen := make(map[string]struct{}, len(existing)+len(incoming))
+	for _, e := range existing {
+		seen[key(e)] = struct{}{}
+	}
+
 	for _, item := range incoming {
 		k := key(item)
-		if k == "" || slices.ContainsFunc(out, func(e T) bool { return key(e) == k }) {
+		if _, dup := seen[k]; k == "" || dup {
 			continue
 		}
+
+		seen[k] = struct{}{}
 
 		if !copied {
 			out = slices.Clone(existing)

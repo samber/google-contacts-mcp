@@ -40,6 +40,8 @@
 | `delete_contact_group`         | Deletes one of your contact groups (`group`). Members stay unless `delete_contacts` is true. System groups cannot be deleted.                  |
 | `modify_contact_group_members` | Adds contacts to, or removes them from, a group.                                                                                               |
 
+Lists are bounded: a contact takes at most 50 groups and 100 e-mails, phones, websites and addresses, and `modify_contact_group_members` takes at most 1000 contacts to add and 1000 to remove per call. A call over a bound is refused before anything reaches Google.
+
 `upsert_contact_by_email` returns `created`, `enriched`, `unchanged` or `ambiguous`. When several contacts share the e-mail, it changes nothing and returns the candidates so you can choose.
 
 ## 🚀 Getting started

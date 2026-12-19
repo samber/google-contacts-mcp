@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -41,6 +42,8 @@ const (
 	// stream (protocol 2026-07-28). Its handler returns only when its context
 	// ends, so its HTTP request stays open until the client leaves.
 	methodSubscriptionsListen = "subscriptions/listen"
+	// methodToolsCall is the MCP method of a tool call.
+	methodToolsCall = "tools/call"
 )
 
 // Tool error messages returned to the assistant (spec §8.2). They never carry
@@ -84,6 +87,9 @@ const (
 // keyErrorClass is the log key of a failed call's error class: one of the
 // errorClass* labels, never the raw error text, which may quote data.
 const keyErrorClass = "error_class"
+
+// keyTool is the log key naming the called tool.
+const keyTool = "tool"
 
 // Error classes of failed calls, in logs only.
 const (
@@ -196,7 +202,7 @@ func NewServer(deps Deps) *mcp.Server {
 			protocolVersion20250618,
 		},
 	})
-	srv.AddReceivingMiddleware(endListenWhenDraining(deps.Draining))
+	srv.AddReceivingMiddleware(endListenWhenDraining(deps.Draining), logRejectedInput(deps))
 	registerTools(srv, deps)
 
 	return srv
@@ -226,6 +232,45 @@ func endListenWhenDraining(draining <-chan struct{}) mcp.Middleware {
 
 			return next(ctx, method, req)
 		}
+	}
+}
+
+// handledKey carries, from logRejectedInput down to handle, a flag that handle
+// sets once a tool call reaches it.
+type handledKey struct{}
+
+// logRejectedInput logs the tool calls that go-sdk refuses on the input schema
+// (an array over its maxItems, a wrong type, a missing field). Those answer
+// the client with an error result without ever reaching handle, so handle's
+// call line never sees them. The line holds the tool and fixed labels only: the
+// schema error may quote the arguments, so its text is never logged.
+func logRejectedInput(deps Deps) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method != methodToolsCall {
+				return next(ctx, method, req)
+			}
+
+			var reached atomic.Bool
+
+			res, err := next(context.WithValue(ctx, handledKey{}, &reached), method, req)
+
+			if out, ok := res.(*mcp.CallToolResult); ok && err == nil && out != nil && out.IsError && !reached.Load() {
+				call, _ := req.(*mcp.CallToolRequest)
+				deps.logger().LogAttrs(ctx, slog.LevelInfo, msgInputRejectedLog,
+					slog.String(keyTool, toolName(call)),
+					slog.String(keyErrorClass, errorClassInvalidArgument))
+			}
+
+			return res, err
+		}
+	}
+}
+
+// markHandled tells logRejectedInput that the call reached its tool body.
+func markHandled(ctx context.Context) {
+	if reached, ok := ctx.Value(handledKey{}).(*atomic.Bool); ok {
+		reached.Store(true)
 	}
 }
 
@@ -300,6 +345,8 @@ func handle[In, Out any](deps Deps, write bool, fn toolFunc[In, Out]) mcp.ToolHa
 				res, out, err = nil, zero, deps.recoverHandler(ctx, toolName(req), r)
 			}
 		}()
+
+		markHandled(ctx)
 
 		ctx, cancel := callContext(ctx)
 		defer cancel()
