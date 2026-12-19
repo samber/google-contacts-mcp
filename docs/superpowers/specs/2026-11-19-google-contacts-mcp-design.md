@@ -248,6 +248,8 @@ Every flag also reads an env var named after it in upper snake case (`--db-path`
 | `--metrics-password-file` | none | Safer alternative to the CLI password |
 | `--rate-limit-reads` | `120` | Per-user reads per minute |
 | `--rate-limit-writes` | `30` | Per-user writes per minute |
+| `--max-in-flight-streams` / `MAX_IN_FLIGHT_STREAMS` | `100` | `subscriptions/listen` streams open at once; positive, below `--max-in-flight-requests`; 5 per account, fixed |
+| `--max-stream-lifetime` / `MAX_STREAM_LIFETIME` | `1h` | A listen stream is ended after this long; 1 minute or more |
 | `--operator-name` | required | Shown on `/` and `/privacy` |
 | `--operator-email` | required | Contact shown on `/` and `/privacy` |
 

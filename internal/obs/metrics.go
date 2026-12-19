@@ -28,6 +28,13 @@ const (
 	labelResult = "result"
 	labelReason = "reason"
 	labelJob    = "task"
+
+	// StreamServerCap is the reason of a listen stream refused because the
+	// server-wide cap was reached.
+	StreamServerCap = "server_cap"
+	// StreamUserCap is the reason of a listen stream refused because the
+	// account already holds its maximum.
+	StreamUserCap = "user_cap"
 )
 
 // Values of the result label of health_checks_total: the database probe's
@@ -61,11 +68,16 @@ type Metrics struct {
 	inFlight         prometheus.Gauge
 	inFlightMax      prometheus.Gauge
 	inFlightRefused  prometheus.Counter
-	healthChecks     *prometheus.CounterVec
-	jobRuns          *prometheus.CounterVec
-	purged           *prometheus.CounterVec
-	googleRefreshes  *prometheus.CounterVec
-	batchItems       *prometheus.CounterVec
+
+	batchRefused    prometheus.Counter
+	streams         prometheus.Gauge
+	streamsRefused  *prometheus.CounterVec
+	streamsExpired  prometheus.Counter
+	healthChecks    *prometheus.CounterVec
+	jobRuns         *prometheus.CounterVec
+	purged          *prometheus.CounterVec
+	googleRefreshes *prometheus.CounterVec
+	batchItems      *prometheus.CounterVec
 
 	// stats are the gauges the census job refreshes from the database.
 	stats *stats
@@ -121,6 +133,26 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name:      "oauth_key_set_fetches_total",
 			Help:      "Fetches of private_key_jwt clients' key sets (jwks_uri), by result.",
 		}, []string{labelResult}),
+		batchRefused: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "batch_requests_refused_total",
+			Help:      "MCP requests answered 400 because their body was a JSON-RPC batch.",
+		}),
+		streams: prometheus.NewGauge(prometheus.GaugeOpts{
+			Namespace: namespace,
+			Name:      "streams_in_flight",
+			Help:      "subscriptions/listen streams open now, capped by --max-in-flight-streams.",
+		}),
+		streamsRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "streams_refused_total",
+			Help:      "subscriptions/listen streams refused, by reason (server_cap, user_cap).",
+		}, []string{labelReason}),
+		streamsExpired: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "streams_expired_total",
+			Help:      "subscriptions/listen streams ended by --max-stream-lifetime.",
+		}),
 		documentsRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "oauth_documents_refused_total",
@@ -169,7 +201,8 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	reg.MustRegister(m.toolCalls, m.toolDuration, m.googleCalls, m.googleDuration, m.rateLimited,
 		m.grants, m.clientAuth, m.keySetFetches, m.documentsRefused,
-		m.inFlight, m.inFlightMax, m.inFlightRefused, m.healthChecks, m.jobRuns, m.purged, m.googleRefreshes, m.batchItems)
+		m.inFlight, m.inFlightMax, m.inFlightRefused, m.healthChecks, m.jobRuns, m.purged, m.googleRefreshes, m.batchItems,
+		m.batchRefused, m.streams, m.streamsRefused, m.streamsExpired)
 	reg.MustRegister(m.stats.collectors()...)
 
 	return m
@@ -363,4 +396,49 @@ func RecordGoogleStatus(ctx context.Context, code int) {
 	if rec, ok := ctx.Value(callRecorderKey{}).(*callRecorder); ok {
 		rec.status.Store(int64(code))
 	}
+}
+
+// BatchRefused records one request refused because its body was a JSON-RPC batch.
+func (m *Metrics) BatchRefused() {
+	if m == nil {
+		return
+	}
+
+	m.batchRefused.Inc()
+}
+
+// StreamStarted records one subscriptions/listen stream admitted.
+func (m *Metrics) StreamStarted() {
+	if m == nil {
+		return
+	}
+
+	m.streams.Inc()
+}
+
+// StreamFinished records one admitted stream ending, whatever the cause.
+func (m *Metrics) StreamFinished() {
+	if m == nil {
+		return
+	}
+
+	m.streams.Dec()
+}
+
+// StreamRefused records one stream refused; reason is StreamServerCap or StreamUserCap.
+func (m *Metrics) StreamRefused(reason string) {
+	if m == nil {
+		return
+	}
+
+	m.streamsRefused.WithLabelValues(reason).Inc()
+}
+
+// StreamExpired records one stream ended by the maximum stream lifetime.
+func (m *Metrics) StreamExpired() {
+	if m == nil {
+		return
+	}
+
+	m.streamsExpired.Inc()
 }
