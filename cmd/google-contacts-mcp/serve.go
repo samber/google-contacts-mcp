@@ -251,6 +251,8 @@ func newApp(d appDeps) (*app, error) {
 		Store:               d.st,
 		Limiter:             lim,
 		MaxInFlightRequests: d.cfg.MaxInFlightRequests,
+		MaxInFlightStreams:  d.cfg.MaxInFlightStreams,
+		MaxStreamLifetime:   d.cfg.MaxStreamLifetime,
 		Verifier:            authSrv.Verifier(),
 		ResourceMetadataURL: authSrv.ResourceMetadataURL(),
 		Version:             appVersion(),

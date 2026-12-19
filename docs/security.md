@@ -54,6 +54,8 @@ Each instance is its own OAuth 2.1 authorization server toward MCP clients, buil
 ## Rate limits
 
 - Each user has a read bucket (120 a minute by default, `--rate-limit-reads`) and a write bucket (30 a minute, `--rate-limit-writes`), each with a burst of a sixth of its rate, in memory. A user's writes run 1 at a time. A refused call says when to retry.
+- The MCP endpoint takes one JSON-RPC request per HTTP call and refuses a batch (a JSON array body) with a 400, so one request cannot run many calls past the in-flight cap. A request body is capped at 1 MiB (413 above it).
+- `--max-in-flight-requests` (1000) caps the MCP requests running at once. Long-lived `subscriptions/listen` streams count in it, so they have their own bounds: `--max-in-flight-streams` (100) across all users, 5 per account, and `--max-stream-lifetime` (1 hour) after which a stream is ended and the client reconnects. A refused stream gets a JSON-RPC error; one account cannot fill the instance's request slots.
 - The authorization server's budgets are global and fixed: 5 client registrations a second (burst 20), 20 new sign-ins a second (burst 100), and 5 outbound fetches a second (burst 20) each for client metadata documents and key sets. A spent budget refuses the request: registration answers 429 with `Retry-After`, a sign-in start the "Too many sign-ins" page (also 429).
 
 ## Tools
