@@ -263,17 +263,20 @@ func registerTools(srv *mcp.Server, deps Deps) {
 			"person. Always creates: it never merges with an existing contact, so search first to avoid duplicates, " +
 			"and when you know an e-mail prefer upsert_contact_by_email. No field is required. Returns one result " +
 			"per item, in order, with the new contact's resource_name. If the call itself fails, search before " +
-			"retrying: the contacts may have been created." + writeWarning,
+			"retrying: the contacts may have been created. Each item takes at most 50 groups and 100 e-mails, phones, " +
+			"websites and addresses." + writeWarning,
 		Annotations: writes("Create contacts", false),
-		InputSchema: batchSchema[CreateContactsInput](fieldItems),
+		InputSchema: batchSchema[CreateContactsInput](fieldItems, contactSchemaBounds(fieldItems, schemaItemsStep)...),
 	}, handle(deps, true, createContacts(deps)))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:  "update_contact",
 		Title: "Update contact",
 		Description: "Change fields of one contact by resource_name (from search_contacts); fields you omit stay " +
 			"unchanged. A list you send replaces the whole list: to add one phone, get_contacts first and send all " +
-			"phones, or use upsert_contact_by_email. An empty value clears the field." + writeWarning,
+			"phones, or use upsert_contact_by_email. An empty value clears the field. At most 50 groups and 100 " +
+			"e-mails, phones, websites and addresses." + writeWarning,
 		Annotations: writes("Update contact", true),
+		InputSchema: inputSchema[UpdateInput](contactSchemaBounds()...),
 	}, handle(deps, true, updateContact))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:  "upsert_contact_by_email",
@@ -281,8 +284,9 @@ func registerTools(srv *mcp.Server, deps Deps) {
 		Description: "Add what you know about a person identified by e-mail, without losing anything. Finds the " +
 			"contact with this exact e-mail and fills only its empty fields and missing values, or creates it " +
 			"when none exists. Never overwrites or removes a value. Several matches change nothing and return " +
-			"the candidates." + writeWarning,
+			"the candidates. At most 100 extra e-mails, phones, websites and addresses." + writeWarning,
 		Annotations: writes("Upsert contact by email", false),
+		InputSchema: inputSchema[UpsertInput](valueSchemaBounds()...),
 	}, handle(deps, true, upsertContact))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "delete_contacts",
@@ -324,8 +328,12 @@ func registerTools(srv *mcp.Server, deps Deps) {
 		Name:  "modify_contact_group_members",
 		Title: "Modify contact group members",
 		Description: "Add contacts to and remove contacts from a group (label). Name contacts by resource_name " +
-			"(from search_contacts), not by person name." + writeWarning,
+			"(from search_contacts), not by person name. Up to 1000 contacts to add and 1000 to remove per call." + writeWarning,
 		Annotations: writes("Modify contact group members", true),
+		InputSchema: inputSchema[ModifyMembersInput](
+			schemaBound{[]string{fieldAdd}, maxGroupMembersPerCall},
+			schemaBound{[]string{fieldRemove}, maxGroupMembersPerCall},
+		),
 	}, handle(deps, true, modifyMembers))
 }
 
@@ -396,6 +404,10 @@ func newContact(in CreateInput, groups []string) contacts.Contact {
 
 func updateContact(ctx context.Context, p contacts.People, in UpdateInput) (ContactOutput, error) {
 	if err := checkResourceName(in.ResourceName); err != nil {
+		return ContactOutput{}, err
+	}
+
+	if err := checkArrayLens(contactArrayLens("", ptrLen(in.Groups), ptrLen(in.Emails), ptrLen(in.Phones), ptrLen(in.Websites), ptrLen(in.Addresses))...); err != nil {
 		return ContactOutput{}, err
 	}
 
@@ -569,6 +581,13 @@ func modifyMembers(ctx context.Context, p contacts.People, in ModifyMembersInput
 		return ModifyMembersOutput{}, newToolError("add or remove must list at least one contact")
 	}
 
+	if err := checkArrayLens(
+		arrayLen{fieldAdd, len(in.Add), maxGroupMembersPerCall, exampleAdd},
+		arrayLen{fieldRemove, len(in.Remove), maxGroupMembersPerCall, exampleRemove},
+	); err != nil {
+		return ModifyMembersOutput{}, err
+	}
+
 	if err := checkGroup(in.Group); err != nil {
 		return ModifyMembersOutput{}, err
 	}
@@ -625,6 +644,8 @@ func resolveGroups(ctx context.Context, p contacts.People, groups []string) ([]s
 // so a batch resolves every item's groups with one People API call.
 func resolveGroupsWith(ctx context.Context, cache *groupCache, groups []string) ([]string, error) {
 	out := make([]string, 0, len(groups))
+	seen := make(map[string]struct{}, len(groups))
+
 	for _, g := range groups {
 		if err := checkGroup(g); err != nil {
 			return nil, err
@@ -635,7 +656,9 @@ func resolveGroupsWith(ctx context.Context, cache *groupCache, groups []string) 
 			return nil, err
 		}
 
-		if !slices.Contains(out, rn) {
+		if _, dup := seen[rn]; !dup {
+			seen[rn] = struct{}{}
+
 			out = append(out, rn)
 		}
 	}

@@ -35,8 +35,6 @@ const (
 	msgRateLimitedPrefix = "rate limited"
 	// msgToolCallFailedLog is the message of a failed call's cause line.
 	msgToolCallFailedLog = "tool call failed"
-	// keyTool is the log key and metric label naming the called tool.
-	keyTool = "tool"
 	// Group names that make panicPeople panic, one per kind of panic value.
 	panicWithString = "panic-string"
 	panicWithError  = "panic-error"
