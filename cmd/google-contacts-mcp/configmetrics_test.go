@@ -15,7 +15,7 @@ import (
 func TestConfigSettings(t *testing.T) {
 	t.Parallel()
 
-	cfg := serveConfig(t, "--rate-limit-reads=11", "--rate-limit-writes=12", "--enable-dcr=false", "--allowed-domains=a.example,b.example")
+	cfg := serveConfig(t, "--rate-limit-reads=11", "--rate-limit-writes=12", "--enable-dcr=false", "--allowed-domains=a.example,b.example", "--max-in-flight-streams=14", "--max-stream-lifetime=15m")
 
 	reg := prometheus.NewRegistry()
 	obs.RegisterConfig(reg, configSettings(cfg))
@@ -36,6 +36,8 @@ func TestConfigSettings(t *testing.T) {
 		"rate_limit_writes_per_minute": 12,
 		"dcr_enabled":                  0,
 		"allowed_domains":              2,
+		"max_in_flight_streams":        14,
+		"max_stream_lifetime_seconds":  900,
 	}
 
 	if len(got) != len(want) {

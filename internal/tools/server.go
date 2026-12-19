@@ -157,6 +157,14 @@ type Deps struct {
 	// MaxInFlightRequests caps the MCP requests running at once, long-lived
 	// streams included; zero or less means no cap.
 	MaxInFlightRequests int
+	// MaxInFlightStreams caps the subscriptions/listen streams open at once
+	// across all users. Zero (nullable) means no server-wide cap; the
+	// per-account cap always applies.
+	MaxInFlightStreams int
+	// MaxStreamLifetime ends a subscriptions/listen stream this long after it
+	// opened, so a client that never leaves cannot hold a slot for ever. Zero
+	// (nullable) means no bound.
+	MaxStreamLifetime time.Duration
 	// Verifier checks bearer tokens; (*mcpauth.Server).Verifier() in
 	// production, whose user id mcpauth.UserID reads in each call.
 	Verifier auth.TokenVerifier
@@ -202,7 +210,7 @@ func NewServer(deps Deps) *mcp.Server {
 			protocolVersion20250618,
 		},
 	})
-	srv.AddReceivingMiddleware(endListenWhenDraining(deps.Draining), logRejectedInput(deps))
+	srv.AddReceivingMiddleware(limitStreams(deps), endListenWhenDraining(deps.Draining), logRejectedInput(deps))
 	registerTools(srv, deps)
 
 	return srv
@@ -282,11 +290,13 @@ func NewHandler(deps Deps) http.Handler {
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless: true,
 		Logger:    deps.logger(),
+		// Far below go-sdk's 4 MiB default: see maxRequestBodyBytes.
+		MaxRequestBodyBytes: maxRequestBodyBytes,
 	})
 
 	bearer := auth.RequireBearerToken(deps.Verifier, &auth.RequireBearerTokenOptions{
 		ResourceMetadataURL: deps.ResourceMetadataURL,
-	})(withRequestContext(h))
+	})(refuseBatches(deps.Metrics, withRequestContext(h)))
 
 	// Outermost, so a flood of unauthenticated requests counts against the
 	// cap too.
