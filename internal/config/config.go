@@ -14,6 +14,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -41,6 +42,12 @@ const (
 	defaultRateLimitWrites = 30
 	// defaultMaxInFlightRequests bounds the MCP requests running at once: each holds a goroutine and may hold Google calls, and one instance serves every user. 1000 stays far above normal traffic (tool calls last a few seconds).
 	defaultMaxInFlightRequests = 1000
+	// defaultMaxInFlightStreams bounds the long-lived subscriptions/listen streams: they count in the request cap and never end on their own, so unbounded they could fill it.
+	defaultMaxInFlightStreams = 100
+	// defaultMaxStreamLifetime ends a listen stream after an hour so an abandoned one frees its slot; clients reconnect on their own.
+	defaultMaxStreamLifetime = time.Hour
+	// minStreamLifetime keeps a shorter lifetime from making every client reconnect in a loop.
+	minStreamLifetime = time.Minute
 	// minMetricsPasswordLen resists online brute force on the basic-auth metrics endpoint.
 	minMetricsPasswordLen = 16
 	// minHealthPasswordLen resists online brute force on the basic-auth health endpoint.
@@ -76,6 +83,8 @@ const (
 	flagRateLimitReads      = "rate-limit-reads"
 	flagRateLimitWrites     = "rate-limit-writes"
 	flagMaxInFlightRequests = "max-in-flight-requests"
+	flagMaxInFlightStreams  = "max-in-flight-streams"
+	flagMaxStreamLifetime   = "max-stream-lifetime"
 	flagSiteURL             = "site-url"
 	flagOpenAIAppsChallenge = "openai-apps-challenge"
 )
@@ -117,6 +126,11 @@ type Config struct {
 	RateLimitWrites int
 	// MaxInFlightRequests caps the MCP requests running at once.
 	MaxInFlightRequests int
+	// MaxInFlightStreams caps the subscriptions/listen streams open at once;
+	// it stays below MaxInFlightRequests, which counts them too.
+	MaxInFlightStreams int
+	// MaxStreamLifetime ends a listen stream this long after it opened.
+	MaxStreamLifetime time.Duration
 	// SiteURL is where GET / redirects; required by serve, may be nil
 	// (nullable) for the other commands.
 	SiteURL *url.URL
@@ -180,6 +194,8 @@ func (c Config) logAttrs() []slog.Attr {
 		slog.Int("rate_limit_reads", c.RateLimitReads),
 		slog.Int("rate_limit_writes", c.RateLimitWrites),
 		slog.Int("max_in_flight_requests", c.MaxInFlightRequests),
+		slog.Int("max_in_flight_streams", c.MaxInFlightStreams),
+		slog.Duration("max_stream_lifetime", c.MaxStreamLifetime),
 		slog.String("site_url", printedURL(c.SiteURL)),
 		slog.String("openai_apps_challenge", c.OpenAIAppsChallenge),
 		// A count only: an argument can be a user's e-mail address.
@@ -211,6 +227,8 @@ type raw struct {
 	siteURL, openAIAppsChallenge                                      string
 	enableDCR, metrics                                                bool
 	rateLimitReads, rateLimitWrites, maxInFlightRequests              int
+	maxInFlightStreams                                                int
+	maxStreamLifetime                                                 time.Duration
 }
 
 // newFlagSet registers every flag with its default taken from the env var when
@@ -254,6 +272,19 @@ func newFlagSet(getenv func(string) string, r *raw) (*flag.FlagSet, error) {
 		fs.IntVar(p, name, def, usage)
 	}
 
+	duration := func(p *time.Duration, name string, def time.Duration, usage string) {
+		if v := getenv(EnvName(name)); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: invalid duration %q", EnvName(name), v))
+			} else {
+				def = d
+			}
+		}
+
+		fs.DurationVar(p, name, def, usage)
+	}
+
 	listenDefault := defaultListen
 	if port := getenv(envPort); port != "" {
 		listenDefault = net.JoinHostPort(portListenHost, port)
@@ -277,6 +308,8 @@ func newFlagSet(getenv func(string) string, r *raw) (*flag.FlagSet, error) {
 	integer(&r.rateLimitReads, flagRateLimitReads, defaultRateLimitReads, "per-user reads per minute")
 	integer(&r.rateLimitWrites, flagRateLimitWrites, defaultRateLimitWrites, "per-user writes per minute")
 	integer(&r.maxInFlightRequests, flagMaxInFlightRequests, defaultMaxInFlightRequests, "MCP requests running at once across all users")
+	integer(&r.maxInFlightStreams, flagMaxInFlightStreams, defaultMaxInFlightStreams, "subscriptions/listen streams open at once across all users; below --max-in-flight-requests")
+	duration(&r.maxStreamLifetime, flagMaxStreamLifetime, defaultMaxStreamLifetime, "time after which a subscriptions/listen stream is ended, 1m or more (1h, 30m)")
 	str(&r.siteURL, flagSiteURL, "", "website URL that GET / redirects to (required)")
 	str(&r.openAIAppsChallenge, flagOpenAIAppsChallenge, "", "OpenAI domain-verification token served at /.well-known/openai-apps-challenge (empty: 404)")
 
@@ -391,6 +424,8 @@ func Load(cmd string, args []string, getenv func(string) string) (Config, error)
 		RateLimitReads:      r.rateLimitReads,
 		RateLimitWrites:     r.rateLimitWrites,
 		MaxInFlightRequests: r.maxInFlightRequests,
+		MaxInFlightStreams:  r.maxInFlightStreams,
+		MaxStreamLifetime:   r.maxStreamLifetime,
 		// Surrounding whitespace, such as a newline from a secret file, is cut.
 		OpenAIAppsChallenge: strings.TrimSpace(r.openAIAppsChallenge),
 		Args:                fs.Args(),
@@ -499,6 +534,17 @@ func validateRates(cfg Config) []error {
 
 	if cfg.MaxInFlightRequests <= 0 {
 		errs = append(errs, fmt.Errorf("--%s must be positive, got %d", flagMaxInFlightRequests, cfg.MaxInFlightRequests))
+	}
+
+	if cfg.MaxInFlightStreams <= 0 {
+		errs = append(errs, fmt.Errorf("--%s must be positive, got %d", flagMaxInFlightStreams, cfg.MaxInFlightStreams))
+	} else if cfg.MaxInFlightRequests > 0 && cfg.MaxInFlightStreams >= cfg.MaxInFlightRequests {
+		// Streams count in the request cap: equal values let streams take every slot.
+		errs = append(errs, fmt.Errorf("--%s (%d) must be lower than --%s (%d)", flagMaxInFlightStreams, cfg.MaxInFlightStreams, flagMaxInFlightRequests, cfg.MaxInFlightRequests))
+	}
+
+	if cfg.MaxStreamLifetime < minStreamLifetime {
+		errs = append(errs, fmt.Errorf("--%s must be at least %s, got %s", flagMaxStreamLifetime, minStreamLifetime, cfg.MaxStreamLifetime))
 	}
 
 	return errs

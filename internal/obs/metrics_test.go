@@ -2,6 +2,7 @@ package obs
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -39,6 +40,12 @@ func exercise(m *Metrics) {
 	m.Purged("user", 2)
 	m.GoogleRefresh("revoked")
 	m.BatchItem("get_contacts", "found")
+	m.BatchRefused()
+	m.StreamStarted()
+	m.StreamFinished()
+	m.StreamRefused(StreamServerCap)
+	m.StreamRefused(StreamUserCap)
+	m.StreamExpired()
 }
 
 func TestMetrics_NoUserLabels(t *testing.T) {
@@ -256,4 +263,66 @@ func TestMetrics_HealthCheck(t *testing.T) {
 	}
 
 	(*Metrics)(nil).HealthCheck(HealthOK)
+}
+
+func TestMetrics_StreamsAndBatches(t *testing.T) {
+	t.Parallel()
+
+	reg := prometheus.NewRegistry()
+	m := NewMetrics(reg)
+
+	m.StreamStarted()
+	m.StreamStarted()
+	m.StreamFinished()
+	m.StreamRefused(StreamServerCap)
+	m.StreamRefused(StreamUserCap)
+	m.StreamRefused(StreamUserCap)
+	m.StreamExpired()
+	m.BatchRefused()
+
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+
+	got := map[string]float64{}
+
+	for _, f := range families {
+		for _, metric := range f.GetMetric() {
+			var key strings.Builder
+
+			key.WriteString(f.GetName())
+
+			for _, l := range metric.GetLabel() {
+				fmt.Fprintf(&key, "{%s=%s}", l.GetName(), l.GetValue())
+			}
+
+			if g := metric.GetGauge(); g != nil {
+				got[key.String()] = g.GetValue()
+			} else if c := metric.GetCounter(); c != nil {
+				got[key.String()] = c.GetValue()
+			}
+		}
+	}
+
+	want := map[string]float64{
+		metricPrefix + "streams_in_flight":                        1,
+		metricPrefix + "streams_refused_total{reason=server_cap}": 1,
+		metricPrefix + "streams_refused_total{reason=user_cap}":   2,
+		metricPrefix + "streams_expired_total":                    1,
+		metricPrefix + "batch_requests_refused_total":             1,
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v, want %v", k, got[k], v)
+		}
+	}
+
+	// A nil Metrics (tests that skip metrics) must not panic.
+	var none *Metrics
+	none.BatchRefused()
+	none.StreamStarted()
+	none.StreamFinished()
+	none.StreamRefused(StreamUserCap)
+	none.StreamExpired()
 }
