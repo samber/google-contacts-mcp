@@ -54,7 +54,7 @@ Other `make` targets: `build` (compiles every package, then writes `dist/google-
 ## CI and automation
 
 - `.github/workflows/test.yml`: push to `main` and PRs; matrix Go `go.mod` + `stable`; runs `make build`, `make test`, `make coverage`, uploads to Codecov on `stable`.
-- `.github/workflows/deploy.yml`: push to `main`, original repository only (never forks); deploys to Clever Cloud with `clever-tools@latest` through `npx` (secrets `CLEVER_TOKEN` and `CLEVER_SECRET`, variable `CLEVER_APP_ID`).
+- `.github/workflows/deploy.yml`: push to `main` or manual dispatch, original repository only (never forks); deploys to Clever Cloud with `clever-tools@latest` through `npx` (secrets `CLEVER_TOKEN` and `CLEVER_SECRET`, variable `CLEVER_APP_ID`).
 - `.github/workflows/site.yml`: push to `main` and PRs touching `site/**`, the workflow or `internal/tools/*.go` (the gate compares the site's tool list with them); Node from `site/package.json` engines; runs the site gates in `site/` (`npm ci`, `check`, `build`, `test`, `verify`; the gate's tests read `dist/`, so `build` comes first), telemetry off.
 - `.github/workflows/lint.yml`: push to `main`, PRs, weekly cron, manual; `golangci-lint-action` with `.golangci.yml` on Go `stable`. Linter version not pinned.
 - `.github/workflows/security.yml`: push to `main`, PRs, weekly cron, manual; Bearer, CodeQL, two Trivy jobs (ignore list in `.trivyignore`, empty). `govulncheck` job commented out.
