@@ -62,7 +62,10 @@ const (
 // token refresh starts, requests drain (serveUntilDone), the jobs and token
 // refreshes end and the store closes last. Logs go to stdout as JSON.
 func runServe(ctx context.Context, cfg config.Config, stdout io.Writer) (err error) {
-	log := slog.New(slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	// Every line that names a user by id also carries a human-readable label,
+	// once the store is open (labeler.SetLookup below).
+	labeler := obs.NewUserLabeler()
+	log := slog.New(labeler.Wrap(slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: cfg.LogLevel})))
 	slog.SetDefault(log)
 
 	if cfg.LogLevel <= slog.LevelDebug {
@@ -80,6 +83,8 @@ func runServe(ctx context.Context, cfg config.Config, stdout io.Writer) (err err
 	}
 	// Deferred first, so it runs last: after the servers and jobs stopped.
 	defer func() { err = errors.Join(err, st.Close()) }()
+
+	labeler.SetLookup(st.UserLabel)
 
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
