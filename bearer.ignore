@@ -1,0 +1,14 @@
+{
+  "9dc3ba9d15029c22f6525b181064542c_0": {
+    "author": "samber",
+    "comment": "internal/mcpauth/pages.go: the only template.JS value is the one fixed inline script of the page (RenderPageWithScript), allowed by its SHA-256 in the CSP; never built from request data.",
+    "false_positive": true,
+    "ignored_at": "2026-12-29T14:30:00.000Z"
+  },
+  "5ea493f4e67763476a879400b7c50c74_0": {
+    "author": "samber",
+    "comment": "site/scripts/copy-assets.mjs: logs a build-time path constant and the file system error, never user data.",
+    "false_positive": true,
+    "ignored_at": "2026-12-29T14:30:00.000Z"
+  }
+}
