@@ -90,6 +90,9 @@ type Store struct {
 	// pendingTouches holds, per user id, the latest activity time not yet
 	// written to users.last_seen_at. FlushTouches drains it.
 	pendingTouches map[string]time.Time
+
+	// labels holds the log label of every user, in memory (labels.go).
+	labels userLabels
 }
 
 // Open opens (creating if needed) the database at path, applies pending
@@ -114,8 +117,12 @@ func Open(ctx context.Context, path string, kr *crypto.Keyring) (*Store, error) 
 
 	db.SetMaxOpenConns(maxOpenConns)
 
-	s := &Store{db: db, kr: kr, auth: mcpauth.OpenStore(db, nil), now: time.Now, pendingTouches: make(map[string]time.Time)}
+	s := &Store{db: db, kr: kr, auth: mcpauth.OpenStore(db, nil), now: time.Now, pendingTouches: make(map[string]time.Time), labels: userLabels{m: make(map[string]labelEntry)}}
 	if err := s.init(ctx, path); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+
+	if err := s.loadLabels(ctx); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
 
